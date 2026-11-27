@@ -100,7 +100,7 @@ Avoid vague summaries like "fixed some bugs."]
 
 ## Prefer the Polymorphic Sponsor Pattern Over a Direct FK
 
-**When a model's relationship to content could plausibly be owned by either a `Group` or a `UserProfile`, use the sponsor GFK, not a direct FK (CTO, 2026-11-12).** Full wording: `AGENTS.md`, beside *Uniqueness Lives in the Sponsor's Info-Sphere*.
+**When a model's relationship to content could plausibly be owned by either a `Group` or a member (a member sponsors as `User`, i.e. `CustomUser`, not `UserProfile`; CTO, 2026-11-27), use the sponsor GFK, not a direct FK (CTO, 2026-11-12).** Full wording: `AGENTS.md`, beside *Uniqueness Lives in the Sponsor's Info-Sphere*.
 
 ## CTO Owns the Server
 
