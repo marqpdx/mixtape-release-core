@@ -18,7 +18,7 @@ class RecurrencePattern(models.TextChoices):
 class RecurringAction(BaseModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
-    # Ownership — polymorphic: UserProfile or Group
+    # Ownership — polymorphic: User (CustomUser) or Group (a member anchors as User, CTO 2026-11-27)
     content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
     owner_object_id = models.UUIDField()
     owner = GenericForeignKey("content_type", "owner_object_id")

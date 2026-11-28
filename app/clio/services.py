@@ -192,7 +192,7 @@ def get_keeper_signal_for_profile(profile, *, signals: list[str], after=None) ->
     from groups.models import Group, GroupMembership
 
     User = get_user_model()
-    profile_ct = ContentType.objects.get_for_model(type(profile))
+    profile_ct = ContentType.objects.get_for_model(type(profile))  # legacy kind, read until migrated
     group_ct = ContentType.objects.get_for_model(Group)
     user_ct = ContentType.objects.get_for_model(User)
 
@@ -210,7 +210,8 @@ def get_keeper_signal_for_profile(profile, *, signals: list[str], after=None) ->
         group_ids.append(default_group_id)
 
     qs = KeeperFinding.objects.filter(
-        Q(sponsor_content_type=profile_ct, sponsor_object_id=profile.pk)
+        Q(sponsor_content_type=user_ct, sponsor_object_id=profile.user_id)
+        | Q(sponsor_content_type=profile_ct, sponsor_object_id=profile.pk)
         | Q(sponsor_content_type=group_ct, sponsor_object_id__in=group_ids)
     ).filter(suggested_clio_signal__in=signals)
 

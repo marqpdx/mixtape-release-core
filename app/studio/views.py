@@ -142,12 +142,11 @@ def _build_clio_prompt(user):
     try:
         from scrap.models import Scrap
         from django.contrib.contenttypes.models import ContentType as CT
-        from profiles.models import UserProfile as UP
-        profile_ct = CT.objects.get_for_model(UP)
+        owner_ct = CT.objects.get_for_model(get_user_model())
         cutoff = timezone.now() - timedelta(hours=4)
         qs = Scrap.objects.filter(
-            content_type=profile_ct,
-            owner_object_id=profile.pk,
+            content_type=owner_ct,
+            owner_object_id=profile.user_id,
             status="raw",
             created_at__lte=cutoff,
         )
@@ -240,11 +239,11 @@ class PersonalStudioView(generics.GenericAPIView):
         try:
             from profiles.models import UserProfile
             profile = UserProfile.objects.get(user=user)
-            profile_ct = ContentType.objects.get_for_model(UserProfile)
+            owner_ct = ContentType.objects.get_for_model(get_user_model())
 
             member_due = RecurringAction.objects.filter(
-                content_type=profile_ct,
-                owner_object_id=profile.pk,
+                content_type=owner_ct,
+                owner_object_id=profile.user_id,
                 is_active=True,
                 next_due_at__lte=now,
             ).order_by("next_due_at")[:10]
@@ -670,12 +669,12 @@ class ClioSessionView(generics.GenericAPIView):
             from clio.models import ClioState
 
             profile = UserProfile.objects.get(user=request.user)
-            profile_ct = CT.objects.get_for_model(UserProfile)
+            owner_ct = CT.objects.get_for_model(get_user_model())
             cutoff = timezone.now() - timedelta(hours=4)
 
             qs = Scrap.objects.filter(
-                content_type=profile_ct,
-                owner_object_id=profile.pk,
+                content_type=owner_ct,
+                owner_object_id=profile.user_id,
                 status="raw",
                 created_at__lte=cutoff,
             )
@@ -709,12 +708,12 @@ class ClioScrapView(generics.GenericAPIView):
             from django.contrib.contenttypes.models import ContentType as CT
 
             profile = UserProfile.objects.get(user=request.user)
-            profile_ct = CT.objects.get_for_model(UserProfile)
+            owner_ct = CT.objects.get_for_model(get_user_model())
             scrap = get_object_or_404(
                 Scrap,
                 pk=pk,
-                content_type=profile_ct,
-                owner_object_id=profile.pk,
+                content_type=owner_ct,
+                owner_object_id=profile.user_id,
             )
         except Scrap.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -920,10 +919,10 @@ class PersonalRecurringActionsView(generics.GenericAPIView):
         except Exception:
             return Response({"detail": "Profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        profile_ct = ContentType.objects.get_for_model(profile)
+        owner_ct = ContentType.objects.get_for_model(get_user_model())
         actions = RecurringAction.objects.filter(
-            content_type=profile_ct,
-            owner_object_id=profile.pk,
+            content_type=owner_ct,
+            owner_object_id=profile.user_id,
             is_active=True,
         ).order_by("next_due_at")
 
@@ -951,10 +950,10 @@ class PersonalRecurringActionsView(generics.GenericAPIView):
         if not next_due_at:
             return Response({"detail": "next_due_at must be a valid ISO datetime."}, status=status.HTTP_400_BAD_REQUEST)
 
-        profile_ct = ContentType.objects.get_for_model(profile)
+        owner_ct = ContentType.objects.get_for_model(get_user_model())
         action = RecurringAction.objects.create(
-            content_type=profile_ct,
-            owner_object_id=profile.pk,
+            content_type=owner_ct,
+            owner_object_id=profile.user_id,
             title=title,
             description=(request.data.get("description") or "").strip(),
             recurrence_rule=recurrence_rule,
@@ -976,12 +975,12 @@ class PersonalRecurringActionDetailView(generics.GenericAPIView):
     def _get_action(self, user, pk):
         from profiles.models import UserProfile
         profile = UserProfile.objects.get(user=user)
-        profile_ct = ContentType.objects.get_for_model(profile)
+        owner_ct = ContentType.objects.get_for_model(get_user_model())
         action = get_object_or_404(
             RecurringAction,
             pk=pk,
-            content_type=profile_ct,
-            owner_object_id=profile.pk,
+            content_type=owner_ct,
+            owner_object_id=profile.user_id,
         )
         return action
 

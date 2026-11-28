@@ -121,21 +121,18 @@ def check_and_submit_guess(capture) -> None:
         ensure_inbox_keeper_registered()
         guess = guess_capture_type(capture.body)
 
-        # CLIO-1b (2026-09-28): sponsor by the capture owner's UserProfile,
-        # so the guess can surface through that member's ClioState feed.
-        # Missing profile (shouldn't happen for a real user) degrades to
-        # sponsor=None — stores and defers, same as before CLIO-1b.
+        # CLIO-1b (2026-09-28): sponsor by the capture owner, so the guess can
+        # surface through that member's ClioState feed. A member sponsors as
+        # `User` (CustomUser), not `UserProfile` (CTO, 2026-11-27). A missing
+        # owner degrades to sponsor=None — stores and defers, as before CLIO-1b.
         sponsor_content_type_id = None
         sponsor_object_id = None
-        try:
+        if capture.owner_id:
+            from django.contrib.auth import get_user_model
             from django.contrib.contenttypes.models import ContentType
-            from profiles.models import UserProfile
 
-            owner_profile = UserProfile.objects.get(user=capture.owner)
-            sponsor_content_type_id = ContentType.objects.get_for_model(UserProfile).id
-            sponsor_object_id = owner_profile.pk
-        except UserProfile.DoesNotExist:
-            pass
+            sponsor_content_type_id = ContentType.objects.get_for_model(get_user_model()).id
+            sponsor_object_id = capture.owner_id
 
         clio_services.submit_finding(
             keeper_id=KEEPER_ID,
