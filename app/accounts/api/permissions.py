@@ -28,3 +28,12 @@ class IsEmailVerified(BasePermission):
             and request.user.is_authenticated
             and getattr(request.user, "email_verified", True)
         )
+
+
+class NoAssumptionCredentials(BasePermission):
+    """An assumed identity cannot establish credentials that outlive its session."""
+    message = "Exit assumption before managing independent credentials."
+
+    def has_permission(self, request, view):
+        from accounts.security import claims_from_request
+        return not claims_from_request(request).get("assume_sid")

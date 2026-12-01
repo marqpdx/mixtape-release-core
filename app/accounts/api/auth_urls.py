@@ -9,7 +9,15 @@ from groups.api.views import accept_invite, invite_info
 from . import jwt_views, views, password_reset_views, email_verify_views
 
 
+from accounts.security_views import BeginEnrollment, BeginReplacement, RegenerateRecovery, VerifyLogin
+
 urlpatterns = [
+    path("token/verify", VerifyLogin.as_view(), name="token-verify"),
+    path("two-factor/enroll/begin", BeginEnrollment.as_view(), name="two-factor-enroll-begin"),
+    path("two-factor/enroll/confirm", VerifyLogin.as_view(), name="two-factor-enroll-confirm"),
+    path("two-factor/replace/begin", BeginReplacement.as_view(), name="two-factor-replace-begin"),
+    path("two-factor/replace/confirm", VerifyLogin.as_view(), name="two-factor-replace-confirm"),
+    path("two-factor/recovery/regenerate", RegenerateRecovery.as_view(), name="two-factor-recovery-regenerate"),
     # Core auth
     path("token", jwt_views.Login.as_view(), name="token-login"),
     path("token/refresh", jwt_views.RefreshToken.as_view(), name="token-refresh"),

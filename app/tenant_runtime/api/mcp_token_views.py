@@ -13,6 +13,7 @@ Mounted at /api/me/mcp-tokens/.
 
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
+from accounts.api.permissions import NoAssumptionCredentials
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -38,7 +39,7 @@ def _serialize(token: McpRuntimeToken) -> dict:
 
 class MyMcpTokensView(APIView):
     """GET: list your tokens. POST: mint a new one (requires a ready Claude runtime)."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def get(self, request):
         tokens = McpRuntimeToken.objects.filter(person=request.user).select_related("group")
@@ -71,7 +72,7 @@ class MyMcpTokensView(APIView):
 
 class MyMcpTokenRevokeView(APIView):
     """POST /api/me/mcp-tokens/<id>/revoke/ -- revoke one of your own tokens."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def post(self, request, token_id):
         token = get_object_or_404(McpRuntimeToken, pk=token_id, person=request.user)

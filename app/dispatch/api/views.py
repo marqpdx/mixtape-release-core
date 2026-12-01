@@ -11,7 +11,7 @@ from rest_framework import permissions
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from accounts.api.authentication import DenylistJWTAuthentication
 
 from django.conf import settings
 from django.db.models import Prefetch
@@ -264,7 +264,7 @@ class DispatchContentYjsStateView(generics.RetrieveUpdateAPIView):
     - Service JWT authentication (for livewire Socket.IO server)
     """
     lookup_field = "id"  # UUID lookup
-    authentication_classes = [ServiceJWTAuthentication, JWTAuthentication]
+    authentication_classes = [ServiceJWTAuthentication, DenylistJWTAuthentication]
     permission_classes = [permissions.IsAuthenticated]
 
     def _signed_livewire_flush(self):

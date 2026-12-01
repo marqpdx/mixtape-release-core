@@ -4,6 +4,7 @@ from livekit.api import AccessToken, VideoGrants
 from django.conf import settings
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
+from accounts.api.permissions import NoAssumptionCredentials
 from rest_framework.response import Response
 from rest_framework import status
 
@@ -12,7 +13,7 @@ from bridge.models import BridgeSession
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, NoAssumptionCredentials])
 def room_token(request):
     session_id = request.data.get("session_id")
     if not session_id:

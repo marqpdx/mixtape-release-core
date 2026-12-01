@@ -285,6 +285,10 @@ class AssumeUserView(APIView):
     throttle_classes = [AssumeUserThrottle]
 
     def post(self, request):
+        from accounts.security import available
+        if available():
+            from accounts.assumption_views import StartAssumption
+            return StartAssumption().post(request)
         actor = request.user
 
         username = str(request.data.get("username", "")).strip()
@@ -345,6 +349,10 @@ class ExitAssumeUserView(APIView):
     throttle_classes = [AssumeUserThrottle]
 
     def post(self, request):
+        from accounts.security import available
+        if available():
+            from accounts.assumption_views import EndAssumption
+            return EndAssumption().post(request)
         original_user_id = request.session.get(IMPERSONATION_ORIGINAL_USER_ID_KEY)
         target_user_id = request.session.get(IMPERSONATION_TARGET_USER_ID_KEY)
 

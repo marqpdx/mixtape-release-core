@@ -293,6 +293,40 @@ class TokenRefreshSerializer(serializers.Serializer):
         return request.COOKIES.get(settings.JWT_COOKIE_NAME)
 
     def validate(self, attrs):
+        from django.db import transaction
+        from accounts import security
+        from accounts.security_models import PrivilegedAuthState, VerifiedAuthSession, AssumptionSession
+        with transaction.atomic():
+            raw = self.get_token_from_cookie()
+            session = assumption = None
+            if raw:
+                try:
+                    token = RefreshToken(raw)
+                except TokenError:
+                    raise AuthenticationFailed("Invalid refresh token", code="invalid_refresh_token") from None
+                user = CustomUser.objects.filter(pk=token.get("user_id")).first()
+                if user:
+                    if token.get("auth_sid"):
+                        row = VerifiedAuthSession.objects.filter(pk=token["auth_sid"]).first()
+                        if row:
+                            PrivilegedAuthState.objects.select_for_update().get(user_id=row.user_id)
+                            VerifiedAuthSession.objects.select_for_update().get(pk=row.pk)
+                        if token.get("assume_sid"):
+                            AssumptionSession.objects.select_for_update().filter(pk=token["assume_sid"]).first()
+                    session, assumption = security.validate_claims(token, user)
+            data = self._validate_locked(attrs)
+            if session:
+                deadline = min(session.expires_at, assumption.expires_at) if assumption else session.expires_at
+                # Preserve the existing rotation/outstanding fix and bound BOTH resulting tokens.
+                from rest_framework_simplejwt.tokens import AccessToken
+                for key, cls in (("refresh", RefreshToken), ("access", AccessToken)):
+                    result = cls(data[key])
+                    result["exp"] = min(result["exp"], int(deadline.timestamp()))
+                    data[key] = str(result)
+                    data[key + "_expires"] = result["exp"]
+            return data
+
+    def _validate_locked(self, attrs):
         # Extract token from cookie
         token = self.get_token_from_cookie()
 
@@ -426,6 +460,10 @@ class EmailOrUsernameTokenSerializer(serializers.Serializer):
                 "User account is disabled",
                 code="user_inactive"
             )
+
+        from accounts import security
+        if security.enforced(user):
+            return security.challenge_for(user)
 
         # Generate tokens
         refresh = RefreshToken.for_user(user)

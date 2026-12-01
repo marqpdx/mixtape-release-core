@@ -106,7 +106,12 @@ class PasswordResetConfirmView(APIView):
             errors = form.errors.get("new_password2", form.errors)
             return Response({"detail": str(errors)}, status=status.HTTP_400_BAD_REQUEST)
 
-        form.save()
+        from accounts import security
+        from django.db import transaction
+        with transaction.atomic():
+            form.save()
+            if security.available():
+                security.invalidate_user(user)
 
         # Invalidate all outstanding refresh tokens so a captured token
         # cannot be used to mint new access tokens after a password reset.

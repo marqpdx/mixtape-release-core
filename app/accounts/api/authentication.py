@@ -27,3 +27,9 @@ class DenylistJWTAuthentication(JWTAuthentication):
         if jti and jti_is_denylisted(jti):
             raise InvalidToken("Token has been revoked.")
         return validated
+
+    def get_user(self, validated_token):
+        user = super().get_user(validated_token)
+        from accounts.security import validate_claims
+        validate_claims(validated_token, user)
+        return user

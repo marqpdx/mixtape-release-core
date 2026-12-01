@@ -6,6 +6,7 @@ POST /api/push/register/ — upsert a device push token for the authenticated us
 import logging
 
 from rest_framework.permissions import IsAuthenticated
+from accounts.api.permissions import NoAssumptionCredentials
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -24,7 +25,7 @@ class PushTokenRegisterView(APIView):
     environment are always updated to the latest values.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, NoAssumptionCredentials]
 
     def post(self, request):
         token_str = (request.data.get("token") or "").strip()

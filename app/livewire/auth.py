@@ -69,8 +69,15 @@ class ServiceJWTAuthentication(BaseAuthentication):
         except User.DoesNotExist:
             return None
 
+        from accounts.security import available, validate_claims
+        from rest_framework.exceptions import AuthenticationFailed
+        if available() and payload.get("security_v") != 1:
+            raise AuthenticationFailed("Exchange a fresh websocket token.")
+        if not user.is_active:
+            raise AuthenticationFailed("Inactive account.")
+        validate_claims(payload, user)
         request.auth_payload = payload
-        return (user, None)
+        return (user, payload)
 
 
 class InternalServiceAuthentication(BaseAuthentication):
@@ -91,6 +98,13 @@ class InternalServiceAuthentication(BaseAuthentication):
         if payload is None:
             return None
 
+        if payload.get("auth_sid") or payload.get("assume_sid"):
+            from accounts.security import validate_claims
+            from rest_framework.exceptions import AuthenticationFailed
+            user = User.objects.filter(pk=payload.get("sub")).first()
+            if not user or not user.is_active:
+                raise AuthenticationFailed("Invalid bound service identity.")
+            validate_claims(payload, user)
         request.auth_payload = payload
         request.service_principal = payload
         return (AnonymousUser(), payload)

@@ -13,6 +13,7 @@ import logging
 import re
 
 from rest_framework import permissions, status
+from accounts.api.permissions import NoAssumptionCredentials
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -73,7 +74,7 @@ def _claude_state(runtime) -> dict:
 
 class MyAIAccountsView(APIView):
     """GET /api/me/ai-accounts/ — the state of each of your AI accounts."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def get(self, request):
         return Response({
@@ -85,7 +86,7 @@ class MyAIAccountsView(APIView):
 
 class MyClaudeConnectView(APIView):
     """POST /api/me/ai-accounts/claude/connect/ — create your runtime if needed and start sign-in."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def post(self, request):
         from tenant_runtime.tasks import run_tenant_claude_login
@@ -110,7 +111,7 @@ class MyClaudeConnectView(APIView):
 
 class MyClaudeLoginView(APIView):
     """GET /api/me/ai-accounts/claude/login/ — your latest sign-in: the link to open, and its status."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def get(self, request):
         runtime = get_person_runtime(request.user, CLAUDE)
@@ -137,7 +138,7 @@ class MyClaudeLoginCodeView(APIView):
     runtime worker types it into the waiting CLI and clears it within seconds. The code
     is never logged and never sent back.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def post(self, request):
         code = request.data.get("code")
@@ -167,7 +168,7 @@ class MyClaudeLoginCodeView(APIView):
 
 class MyClaudeCheckView(APIView):
     """POST /api/me/ai-accounts/claude/check/ — check your sign-in now (no model call)."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def post(self, request):
         from tenant_runtime.tasks import check_claude_runtime
@@ -186,7 +187,7 @@ class MyClaudeCheckView(APIView):
 
 class MyClaudeDisconnectView(APIView):
     """POST /api/me/ai-accounts/claude/disconnect/ — sign out; nothing runs on your account until you sign in again."""
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, NoAssumptionCredentials]
 
     def post(self, request):
         from tenant_runtime.tasks import sign_out_claude_runtime

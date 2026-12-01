@@ -48,66 +48,49 @@ class TokenViewBaseWithCookie(TokenViewBase):
         try:
             serializer.is_valid(raise_exception=True)
 
-            # Build response data — exclude refresh token from body;
-            # it is delivered exclusively via the httpOnly cookie below.
-            response_data = {
-                "success": True,
-                **{k: v for k, v in serializer.validated_data.items()
-                   if k not in ("refresh", "refresh_expires")},
-            }
-
-            resp = Response(response_data, status=status.HTTP_200_OK)
-
-            # Set refresh token as httpOnly cookie
-            expiration = dt.datetime.utcnow() + jwt_settings.REFRESH_TOKEN_LIFETIME
-
-            resp.set_cookie(
-                settings.JWT_COOKIE_NAME,
-                serializer.validated_data["refresh"],
-                expires=expiration,
-                secure=settings.JWT_COOKIE_SECURE,
-                httponly=True,
-                samesite=settings.JWT_COOKIE_SAMESITE,
-                path="/",
-                domain=getattr(settings, "SESSION_COOKIE_DOMAIN", None),
-            )
-
-            logger.info(f"Token operation successful: {self.__class__.__name__}")
-            return resp
+            if serializer.validated_data.get("otp_required"):
+                resp = Response(serializer.validated_data, status=status.HTTP_200_OK)
+                resp["Cache-Control"] = "no-store"
+                return resp
+            return self.success_response(serializer.validated_data)
 
         except (InvalidToken, AuthenticationFailed) as e:
-            # Handle auth failures — DRF stores code in e.detail.code, not e.code
             detail = getattr(e, "detail", None)
-            error_code = (
-                str(getattr(detail, "code", None))
-                if detail is not None
-                else getattr(e, "code", "token_error")
-            ) or "token_error"
-            error_detail = getattr(e, "detail", str(e))
+            code = str(getattr(detail, "code", "token_error"))
+            response = Response({"success": False, "detail": str(detail), "code": code}, status=401)
+            response["Cache-Control"] = "no-store"
+            return response
 
-            logger.warning(
-                f"Token operation failed: {self.__class__.__name__} - "
-                f"Code: {error_code}, Detail: {error_detail}"
-            )
+    @staticmethod
+    def success_response(payload):
+        # Build response data — exclude refresh token from body;
+        # it is delivered exclusively via the httpOnly cookie below.
+        response_data = {
+            "success": True,
+            **{k: v for k, v in payload.items()
+               if k not in ("refresh", "refresh_expires")},
+        }
 
-            resp = Response(
-                {
-                    "success": False,
-                    "detail": error_detail,
-                    "code": error_code,
-                },
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
+        resp = Response(response_data, status=status.HTTP_200_OK)
 
-            # Clear stale cookie
-            resp.delete_cookie(
-                settings.JWT_COOKIE_NAME,
-                path="/",
-                domain=getattr(settings, "SESSION_COOKIE_DOMAIN", None),
-                samesite=getattr(settings, "SESSION_COOKIE_SAMESITE", "Lax"),
-            )
+        # Set refresh token as httpOnly cookie
+        expiration = dt.datetime.fromtimestamp(payload["refresh_expires"], tz=dt.timezone.utc)
 
-            return resp
+        resp.set_cookie(
+            settings.JWT_COOKIE_NAME,
+            payload["refresh"],
+            expires=expiration,
+            secure=settings.JWT_COOKIE_SECURE,
+            httponly=True,
+            samesite=settings.JWT_COOKIE_SAMESITE,
+            path="/",
+            domain=getattr(settings, "SESSION_COOKIE_DOMAIN", None),
+        )
+
+        logger.info("Token operation successful")
+        resp["Cache-Control"] = "no-store"
+        return resp
+
 
 
 
@@ -127,12 +110,14 @@ class Logout(APIView):
     throttle_classes = [LogoutThrottle]
 
     def post(self, request, *args, **kwargs):
+        from accounts.security import available, stop_presented_session
+        if available():
+            stop_presented_session(request)
+            for key in ("assumption_browser_binding", "impersonation_original_user_id",
+                        "impersonation_target_user_id", "impersonation_started_at"):
+                request.session.pop(key, None)
         refresh_token = request.COOKIES.get(JWT_COOKIE_NAME)
 
-        # Mode 3 (impersonation drift): if the caller was impersonating someone, this
-        # denylists the impersonated user's JWT but leaves session impersonation keys
-        # active. The session expires naturally. The superuser must re-authenticate to
-        # reach /api/auth/assume/exit cleanly. No security escalation; operational confusion only.
         if refresh_token:
             try:
                 from rest_framework_simplejwt.tokens import RefreshToken

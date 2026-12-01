@@ -22,3 +22,10 @@ class ImpersonationAuditLog(models.Model):
 
     class Meta:
         ordering = ["-started_at"]
+
+
+# Django discovers these account-owned authentication records through models.py.
+from .security_models import (  # noqa: E402,F401
+    PrivilegedAuthState, EncryptedTOTPDevice, HashedRecoveryDevice, RecoveryCode,
+    VerifiedAuthSession, LoginChallenge, AssumptionSession, OAuthCredentialBinding,
+)

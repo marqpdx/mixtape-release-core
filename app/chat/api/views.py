@@ -18,7 +18,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from accounts.api.authentication import DenylistJWTAuthentication
 
 from chat.api.serializers import (
     BaseConversationSerializer,
@@ -127,7 +127,7 @@ def conversation_list_create(request):
 
 
 @api_view(["GET"])
-@authentication_classes([ServiceJWTAuthentication, JWTAuthentication])
+@authentication_classes([ServiceJWTAuthentication, DenylistJWTAuthentication])
 @permission_classes([IsAuthenticated])
 def conversation_detail(request, slug):
     user = request.user
@@ -144,7 +144,7 @@ def conversation_detail(request, slug):
 
 
 @api_view(["GET", "POST"])
-@authentication_classes([ServiceJWTAuthentication, JWTAuthentication])
+@authentication_classes([ServiceJWTAuthentication, DenylistJWTAuthentication])
 @permission_classes([IsAuthenticated])  # must be authenticated for either method
 def conversation_messages(request, slug):
     user = request.user
@@ -287,7 +287,7 @@ class ConversationStatusTrackerListView(generics.ListAPIView):
 
 
 class ConversationReadView(APIView):
-    authentication_classes = [ServiceJWTAuthentication, JWTAuthentication]
+    authentication_classes = [ServiceJWTAuthentication, DenylistJWTAuthentication]
     permission_classes = [IsAuthenticated, IsConversationParticipant]
 
     def post(self, request, slug):
@@ -316,7 +316,7 @@ class ConversationReadView(APIView):
 
 
 class UnreadsListView(APIView):
-    authentication_classes = [ServiceJWTAuthentication, JWTAuthentication]
+    authentication_classes = [ServiceJWTAuthentication, DenylistJWTAuthentication]
     permission_classes = [IsAuthenticated]
     def get(self, request):
         data = {
@@ -694,7 +694,7 @@ def trust_device(request, slug, device_id):
 
 class ChatMessageViewSet(viewsets.ModelViewSet):
     serializer_class = ChatMessageSerializer
-    authentication_classes = [JWTAuthentication]
+    authentication_classes = [DenylistJWTAuthentication]
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
@@ -759,7 +759,7 @@ def _rotation_interval(retention_period: str):
 
 
 @api_view(["GET", "PATCH"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([DenylistJWTAuthentication])
 @permission_classes([IsAuthenticated])
 def conversation_retention(request, slug):
     """GET or PATCH the retention policy for a Conversation the user participates in."""
@@ -809,7 +809,7 @@ def conversation_retention(request, slug):
 
 
 @api_view(["POST"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([DenylistJWTAuthentication])
 @permission_classes([IsAuthenticated])
 def register_device_key(request):
     """
@@ -834,7 +834,7 @@ def register_device_key(request):
 
 
 @api_view(["GET"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([DenylistJWTAuthentication])
 @permission_classes([IsAuthenticated])
 def conversation_my_key(request, slug):
     """
@@ -899,7 +899,7 @@ def conversation_my_key(request, slug):
 
 
 @api_view(["POST"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([DenylistJWTAuthentication])
 @permission_classes([IsAuthenticated])
 def conversation_post_keys(request, slug):
     """

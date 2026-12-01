@@ -6,7 +6,7 @@ from rest_framework.permissions import BasePermission
 from rest_framework.decorators import api_view, permission_classes, throttle_classes, authentication_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from accounts.api.authentication import DenylistJWTAuthentication
 from oauth2_provider.contrib.rest_framework import OAuth2Authentication
 
 from feedback.models import FeedbackBeacon, FeedbackItem, FeedbackAttachment
@@ -103,7 +103,7 @@ def get_beacon(request, key: str) -> Response:
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 @throttle_classes([FeedbackIPThrottle])
 def create_feedback_item(request) -> Response:
     return _create_feedback_item(request)
@@ -111,7 +111,7 @@ def create_feedback_item(request) -> Response:
 
 @api_view(["GET", "POST"])
 @permission_classes([FeedbackItemsPermission])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 @throttle_classes([FeedbackIPThrottle])
 def feedback_items(request) -> Response:
     if request.method == "POST":
@@ -149,7 +149,7 @@ def feedback_items(request) -> Response:
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 def feedback_checklist(request) -> Response:
     try:
         page = max(int(request.query_params.get("page", 1)), 1)
@@ -382,7 +382,7 @@ def working_paper_response(request) -> Response:
 
 @api_view(["PATCH", "DELETE"])
 @permission_classes([IsAuthenticated])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 def update_feedback_item(request, item_id: str) -> Response:
     if not request.user.is_superuser:
         return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
@@ -421,7 +421,7 @@ def update_feedback_item(request, item_id: str) -> Response:
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 @throttle_classes([FeedbackIPThrottle])
 def upload_feedback_voice(request) -> Response:
     """
@@ -472,7 +472,7 @@ def upload_feedback_voice(request) -> Response:
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 @throttle_classes([FeedbackIPThrottle])
 def upload_feedback_attachment(request) -> Response:
     """
@@ -517,7 +517,7 @@ def upload_feedback_attachment(request) -> Response:
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-@authentication_classes([OAuth2Authentication, JWTAuthentication])
+@authentication_classes([OAuth2Authentication, DenylistJWTAuthentication])
 def feedback_voice_status(request, voice_upload_id: str) -> Response:
     """
     GET /api/feedback/voice-status/<voice_upload_id>

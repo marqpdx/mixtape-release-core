@@ -13,6 +13,8 @@ from prospects.api.urls import intake_patterns, internal_patterns
 from profiles.api.profile_revamp_urls import public_profile_patterns, me_profile_patterns
 
 from . import views
+from django.contrib.auth.views import LoginView
+from accounts.security_sessions import PrivilegedAuthenticationForm
 
 
 router = routers.DefaultRouter()
@@ -28,6 +30,11 @@ router.register(r"users", UserViewSet, basename="user")
 urlpatterns = [
     # Django admin
     path("admin/", admin.site.urls),
+
+    path("api-auth/login/", LoginView.as_view(
+        authentication_form=PrivilegedAuthenticationForm,
+        template_name="accounts/privileged_login.html",
+    ), name="privileged-session-login"),
 
     # DRF browsable API login
     path("api-auth/", include("rest_framework.urls", namespace="rest_framework")),

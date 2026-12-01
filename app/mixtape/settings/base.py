@@ -132,6 +132,7 @@ CLIO_KEEPER_ROUTE_TIMEOUT_SECONDS = int(os.getenv("CLIO_KEEPER_ROUTE_TIMEOUT_SEC
 # ============================================================================
 
 INSTALLED_APPS = [
+    "django_otp",
     # Django core
     "django.contrib.admin",
     "django.contrib.auth",
@@ -285,6 +286,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",              # 🔄 Basic middleware like GZip, Conditional GET
     "django.middleware.csrf.CsrfViewMiddleware",              # 🔒 CSRF protection middleware
     "django.contrib.auth.middleware.AuthenticationMiddleware",# 🔑 Populates `request.user` ✅
+    "django_otp.middleware.OTPMiddleware",
+    "accounts.security_sessions.PrivilegedSessionMiddleware",
     "mixtape.middleware.TenantMiddleware",                    # 🏢 Resolves request.tenant from subdomain
     # 'users.middleware.AuthorizationMiddleware',               # 🚀 Our custom Authorization Middleware 🔥
     "django.contrib.messages.middleware.MessageMiddleware",   # ✉️ Flash messages for users
@@ -923,3 +926,9 @@ https://docs.djangoproject.com/en/4.2/topics/settings/
 For the full list of settings and their values, see
 https://docs.djangoproject.com/en/4.2/ref/settings/
 """
+
+
+# Compatibility code can be deployed before CTO enrollment/enforcement activation.
+AUTH_SECURITY_ENABLED = os.getenv("AUTH_SECURITY_ENABLED", "false").lower() == "true"
+PRIVILEGED_2FA_ENFORCED = os.getenv("PRIVILEGED_2FA_ENFORCED", "false").lower() == "true"
+OAUTH2_PROVIDER["OAUTH2_VALIDATOR_CLASS"] = "accounts.security_oauth.VerifiedOAuth2Validator"
