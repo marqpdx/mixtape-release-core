@@ -31,7 +31,7 @@ GREEN, YELLOW, RED = "green", "yellow", "red"
 
 COURSE_KEYS = {
     "shape", "template", "title", "sponsor", "steward", "delivery", "span_weeks",
-    "status", "ok_empty", "cohort", "gathering", "extras",
+    "status", "ignored", "cohort", "gathering", "extras",
 }
 COURSE_REQ = ("shape", "title", "sponsor", "steward", "status")
 COURSE_OPT = ("template", "delivery", "span_weeks", "cohort", "gathering")
@@ -173,7 +173,7 @@ class Plan:
 def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None) -> Plan:
     h = scaffold.header
     findings = list(scaffold.parse_findings)
-    ok_empty = set(h.get("ok_empty") or [])
+    ignored = set(h.get("ignored") or [])
     creates: list[str] = []
     exists: list[str] = []
     unset: list[str] = []
@@ -210,10 +210,10 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None) -> 
     elif h.get("steward"):
         findings.append(Finding(RED, "steward", "only 'submitter' is supported"))
 
-    # Optional fields: yellow unless ticked ok_empty.
+    # Optional fields: yellow unless ticked ignored.
     for key in COURSE_OPT:
-        if _empty(h.get(key)) and key not in ok_empty:
-            findings.append(Finding(YELLOW, "course", f"optional '{key}' is empty and not in ok_empty"))
+        if _empty(h.get(key)) and key not in ignored:
+            findings.append(Finding(YELLOW, "course", f"optional '{key}' is empty and not in ignored"))
     delivery = h.get("delivery")
     if delivery and delivery not in DELIVERY_MAP:
         findings.append(Finding(YELLOW, "delivery", f"'{delivery}' has no unambiguous DeliveryType; left to default"))
@@ -270,8 +270,8 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None) -> 
                 if _empty(spec.fields.get(key)):
                     findings.append(Finding(RED, where, f"required field '{key}' is empty"))
             for key in MODULE_OPT:
-                if _empty(spec.fields.get(key)) and key not in ok_empty:
-                    findings.append(Finding(YELLOW, where, f"optional '{key}' is empty and not in ok_empty"))
+                if _empty(spec.fields.get(key)) and key not in ignored:
+                    findings.append(Finding(YELLOW, where, f"optional '{key}' is empty and not in ignored"))
             pointer = spec.fields.get("content")
             if pointer:
                 bad = _check_pointer(pointer, base)

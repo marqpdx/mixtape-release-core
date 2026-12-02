@@ -18,7 +18,7 @@ steward: submitter
 delivery: self-guided
 span_weeks: 1
 status: draft
-ok_empty: [template]
+ignored: [template]
 cohort: {capacity: 5, fee: 0, start: unset}
 gathering: {week: 1, minutes: 30, mode: zoom, scheduled_at: unset}
 extras: {}
@@ -76,7 +76,7 @@ class ProvisionDryRunTests(TestCase):
         self.assertIn("testimonial", plan.scaffold.extras)
         self.assertTrue(any("testimonial" in f.message for f in plan.findings))
 
-    def test_ok_empty_turns_optional_green(self):
+    def test_ignored_turns_optional_green(self):
         plan = self._plan(HEADER + MODULE)
         self.assertFalse(any("'template'" in f.message for f in plan.findings))
 
