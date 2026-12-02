@@ -97,7 +97,12 @@ def _load_yaml(block: str, where: str, findings: list[Finding]) -> dict[str, Any
 
 def parse_scaffold(path: str | Path) -> Scaffold:
     path = Path(path)
-    text = path.read_text(encoding="utf-8")
+    return parse_scaffold_text(path.read_text(encoding="utf-8"), path)
+
+
+def parse_scaffold_text(text: str, path: str | Path) -> Scaffold:
+    """Parse scaffold markdown already in memory. `path` only anchors relative pointers."""
+    path = Path(path)
     findings: list[Finding] = []
 
     first = _FENCE.search(text)
@@ -170,7 +175,8 @@ class Plan:
     steward: Any = None
 
 
-def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None) -> Plan:
+def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
+               record_exists_ok: bool = False) -> Plan:
     h = scaffold.header
     findings = list(scaffold.parse_findings)
     ignored = set(h.get("ignored") or [])
@@ -214,6 +220,8 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None) -> 
     for key in COURSE_OPT:
         if _empty(h.get(key)) and key not in ignored:
             findings.append(Finding(YELLOW, "course", f"optional '{key}' is empty and not in ignored"))
+    if not scaffold.description and "description" not in ignored:
+        findings.append(Finding(YELLOW, "course", "optional 'description' is empty and not in ignored"))
     delivery = h.get("delivery")
     if delivery and delivery not in DELIVERY_MAP:
         findings.append(Finding(YELLOW, "delivery", f"'{delivery}' has no unambiguous DeliveryType; left to default"))
@@ -225,7 +233,9 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None) -> 
         from earthlab.models import Course
         gct = ContentType.objects.get_for_model(Group)
         found = Course.objects.filter(sponsor_content_type=gct, sponsor_object_id=group.id, slug=slug).first()
-        if found:
+        if found and record_exists_ok:
+            exists.append(f"Course '{title}' (slug {slug}, id {found.id}): this is the record being previewed")
+        elif found:
             exists.append(f"Course '{title}' (slug {slug}, id {found.id}) already exists: apply would stop")
             findings.append(Finding(YELLOW, "course", "a course with this slug already exists for the sponsor"))
         else:
@@ -316,3 +326,45 @@ def render_plan(plan: Plan) -> str:
     for f in sorted(plan.findings, key=lambda f: [RED, YELLOW, GREEN].index(f.level)):
         out.append(f"  [{f.level:6}] {f.where}: {f.message}")
     return "\n".join(out)
+
+
+
+# ---- Blank-page surface (Slice 1): the record as scaffold markdown, and the plan as JSON ----
+
+_DELIVERY_WORD = {v: k for k, v in DELIVERY_MAP.items()}
+
+
+def course_to_scaffold_text(course, group: Group, ignored: list[str] | None = None) -> str:
+    """Render a Course record as scaffold markdown (course level only; modules arrive in Slice 2)."""
+    header = {
+        "shape": "Course",
+        "template": None,
+        "title": course.title,
+        "sponsor": f"group:{group.slug}",
+        "steward": "submitter",
+        "delivery": _DELIVERY_WORD.get(course.delivery_type, course.delivery_type) or None,
+        "status": course.status,
+        "ignored": [k for k in (ignored or []) if k in COURSE_OPT or k == "description"],
+        "extras": {},
+    }
+    block = yaml.safe_dump(header, sort_keys=False, allow_unicode=True).rstrip()
+    text = f"```yaml\n{block}\n```\n"
+    description = (course.body or course.summary or "").strip()
+    if description:
+        text += f"\n## Description\n\n{description}\n"
+    return text
+
+
+def plan_to_dict(plan: Plan) -> dict[str, Any]:
+    order = [RED, YELLOW, GREEN]
+    return {
+        "state": plan.state,
+        "creates": plan.creates,
+        "exists": plan.exists,
+        "unset": plan.unset,
+        "not_happening": plan.not_happening,
+        "findings": [
+            {"level": f.level, "where": f.where, "message": f.message}
+            for f in sorted(plan.findings, key=lambda f: order.index(f.level))
+        ],
+    }

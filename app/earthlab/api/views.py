@@ -92,6 +92,11 @@ def list_or_create_courses(request, group_slug):
             sponsor_object_id=group.id,
             deleted_at__isnull=True,
         ).order_by('-updated_at')
+        q = (request.query_params.get('q') or '').strip()
+        if q:
+            courses = courses.filter(
+                models.Q(title__icontains=q) | models.Q(summary__icontains=q) | models.Q(body__icontains=q)
+            )
         return Response([_serialize_course(c) for c in courses])
 
     # POST — create
@@ -119,6 +124,48 @@ def list_or_create_courses(request, group_slug):
         pass
 
     return Response(_serialize_course(course), status=201)
+
+
+def _course_for(group_slug, course_slug):
+    group, ct = _group_and_ct(group_slug)
+    course = get_object_or_404(
+        Course, slug=course_slug, sponsor_content_type=ct,
+        sponsor_object_id=group.id, deleted_at__isnull=True,
+    )
+    return group, course
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def course_scaffold(request, group_slug, course_slug):
+    """GET .../courses/{slug}/scaffold — the record as scaffold markdown (course level)."""
+    from earthlab.provisioning import course_to_scaffold_text
+    group, course = _course_for(group_slug, course_slug)
+    ignored = [i for i in request.query_params.getlist('ignored') if i]
+    return Response({'markdown': course_to_scaffold_text(course, group, ignored)})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def course_preview(request, group_slug, course_slug):
+    """
+    POST .../courses/{slug}/preview — dry-run readiness of the record. Writes nothing.
+    Body (optional): {"ignored": ["delivery", ...]}
+    """
+    from pathlib import Path
+    from earthlab.provisioning import (
+        build_plan, course_to_scaffold_text, parse_scaffold_text, plan_to_dict,
+    )
+    group, course = _course_for(group_slug, course_slug)
+    ignored = request.data.get('ignored') or []
+    if not isinstance(ignored, list):
+        ignored = []
+    text = course_to_scaffold_text(course, group, ignored)
+    scaffold = parse_scaffold_text(text, Path('/nonexistent') / f'{course.slug}.md')
+    plan = build_plan(scaffold, submitter_username=request.user.username, record_exists_ok=True)
+    data = plan_to_dict(plan)
+    data['markdown'] = text
+    return Response(data)
 
 
 @api_view(['GET', 'PATCH', 'DELETE'])
