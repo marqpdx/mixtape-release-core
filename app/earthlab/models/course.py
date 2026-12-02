@@ -47,6 +47,12 @@ class Course(BaseContent, CuratedSequenceMixin):
         default=DeliveryType.SELF_PACED,
     )
 
+    ignored = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="Scaffold fields the steward chose to leave empty on purpose (readiness 'ignored')",
+    )
+
     class Meta(BaseContent.Meta):
         constraints = BaseContent.Meta.constraints + []
         indexes = BaseContent.Meta.indexes + [

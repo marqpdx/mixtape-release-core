@@ -1,5 +1,7 @@
 # earthlab/api/views.py
 
+from decimal import Decimal, InvalidOperation
+
 from django.contrib.contenttypes.models import ContentType
 from django.db import models, transaction
 from django.shortcuts import get_object_or_404
@@ -8,7 +10,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from earthlab.models import Course, Lesson, CourseItem, CourseRun, Enrollment, LessonProgress
+from earthlab.models import Course, Module, Lesson, CourseItem, CourseRun, Enrollment, LessonProgress
 from earthlab.choices import ProgressStatus
 from groups.models import Group
 from curation.models import Collection
@@ -33,6 +35,7 @@ def _serialize_course(c):
         'estimated_duration': c.estimated_duration,
         'learning_objectives': c.learning_objectives,
         'flow_mode': c.flow_mode,
+        'ignored': c.ignored or [],
         'created_at': c.created_at,
         'updated_at': c.updated_at,
     }
@@ -141,7 +144,7 @@ def course_scaffold(request, group_slug, course_slug):
     """GET .../courses/{slug}/scaffold — the record as scaffold markdown (course level)."""
     from earthlab.provisioning import course_to_scaffold_text
     group, course = _course_for(group_slug, course_slug)
-    ignored = [i for i in request.query_params.getlist('ignored') if i]
+    ignored = [i for i in request.query_params.getlist('ignored') if i] or (course.ignored or [])
     return Response({'markdown': course_to_scaffold_text(course, group, ignored)})
 
 
@@ -157,9 +160,12 @@ def course_preview(request, group_slug, course_slug):
         build_plan, course_to_scaffold_text, parse_scaffold_text, plan_to_dict,
     )
     group, course = _course_for(group_slug, course_slug)
-    ignored = request.data.get('ignored') or []
-    if not isinstance(ignored, list):
-        ignored = []
+    if 'ignored' in request.data:
+        ignored = request.data.get('ignored') or []
+        if not isinstance(ignored, list):
+            ignored = []
+    else:
+        ignored = course.ignored or []
     text = course_to_scaffold_text(course, group, ignored)
     scaffold = parse_scaffold_text(text, Path('/nonexistent') / f'{course.slug}.md')
     plan = build_plan(scaffold, submitter_username=request.user.username, record_exists_ok=True)
@@ -197,6 +203,9 @@ def course_detail(request, group_slug, course_slug):
             for field in allowed:
                 if field in request.data:
                     setattr(course, field, request.data[field])
+            if 'ignored' in request.data:
+                ign = request.data['ignored']
+                course.ignored = [str(i) for i in ign] if isinstance(ign, list) else []
             course.save()
 
         # Fire activity producer
@@ -212,6 +221,96 @@ def course_detail(request, group_slug, course_slug):
     course.deleted_at = timezone.now()
     course.save(update_fields=['deleted_at'])
     return Response(status=204)
+
+
+# ============================================================================
+# Module endpoints (blank-page course surface, Slice 2)
+# ============================================================================
+
+MODULE_TEXT_FIELDS = ('title', 'summary', 'audience', 'span', 'content_pointer')
+
+
+def _serialize_module(m):
+    return {
+        'id': str(m.id),
+        'title': m.title,
+        'order_index': m.order_index,
+        'summary': m.summary,
+        'audience': m.audience,
+        'expectations': m.expectations or [],
+        'span': m.span,
+        'effort_hours': float(m.effort_hours) if m.effort_hours is not None else None,
+        'content_pointer': m.content_pointer,
+    }
+
+
+def _apply_module_fields(module, data):
+    """Copy the editable fields present in `data` onto `module`. Returns an error string or None."""
+    for field in MODULE_TEXT_FIELDS:
+        if field in data:
+            value = data[field]
+            setattr(module, field, (str(value).strip() if value is not None else None) or (
+                '' if field == 'title' else None))
+    if 'expectations' in data:
+        exp = data['expectations']
+        if exp is None:
+            module.expectations = None
+        elif isinstance(exp, list):
+            module.expectations = [str(e).strip() for e in exp if str(e).strip()] or None
+        else:
+            return 'expectations must be a list of strings'
+    if 'effort_hours' in data:
+        hours = data['effort_hours']
+        if hours in (None, ''):
+            module.effort_hours = None
+        else:
+            try:
+                module.effort_hours = Decimal(str(hours))
+            except InvalidOperation:
+                return 'effort_hours must be a number'
+    return None
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def list_or_create_modules(request, group_slug, course_slug):
+    """GET/POST .../courses/{slug}/modules — the course's modules in order; POST adds one (title required)."""
+    group, course = _course_for(group_slug, course_slug)
+    live = Module.objects.filter(course=course, deleted_at__isnull=True).order_by('order_index', 'created_at')
+    if request.method == 'GET':
+        return Response([_serialize_module(m) for m in live])
+
+    title = str(request.data.get('title') or '').strip()
+    if not title:
+        return Response({'detail': 'title is required'}, status=400)
+    if live.filter(title__iexact=title).exists():
+        return Response({'detail': f'This course already has a module titled "{title}".'}, status=400)
+    module = Module(course=course, order_index=(live.aggregate(m=models.Max('order_index'))['m'] or 0) + 1)
+    module.title = title
+    err = _apply_module_fields(module, {k: v for k, v in request.data.items() if k != 'title'})
+    if err:
+        return Response({'detail': err}, status=400)
+    module.save()
+    return Response(_serialize_module(module), status=201)
+
+
+@api_view(['PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def module_detail(request, group_slug, course_slug, module_id):
+    """PATCH/DELETE .../courses/{slug}/modules/{id} — edit fields; DELETE soft-deletes."""
+    group, course = _course_for(group_slug, course_slug)
+    module = get_object_or_404(Module, id=module_id, course=course, deleted_at__isnull=True)
+    if request.method == 'DELETE':
+        module.deleted_at = timezone.now()
+        module.save(update_fields=['deleted_at', 'updated_at'])
+        return Response(status=204)
+    if 'title' in request.data and not str(request.data['title'] or '').strip():
+        return Response({'detail': 'title cannot be empty'}, status=400)
+    err = _apply_module_fields(module, request.data)
+    if err:
+        return Response({'detail': err}, status=400)
+    module.save()
+    return Response(_serialize_module(module))
 
 
 # ============================================================================

@@ -12,6 +12,9 @@ urlpatterns = [
     path('<slug:group_slug>/courses/<slug:course_slug>/scaffold', views.course_scaffold),
     path('<slug:group_slug>/courses/<slug:course_slug>/preview', views.course_preview),
 
+    path('<slug:group_slug>/courses/<slug:course_slug>/modules', views.list_or_create_modules),
+    path('<slug:group_slug>/courses/<slug:course_slug>/modules/<uuid:module_id>', views.module_detail),
+
     # Course Items (Outline)
     path('<slug:group_slug>/courses/<slug:course_slug>/items', views.add_course_item),
     path('<slug:group_slug>/courses/<slug:course_slug>/items/reorder', views.reorder_course_items),

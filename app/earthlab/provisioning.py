@@ -287,10 +287,6 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
                 bad = _check_pointer(pointer, base)
                 if bad:
                     findings.append(Finding(bad.level, where, bad.message))
-            findings.append(Finding(
-                YELLOW, where,
-                "module metadata (summary, audience, expectations, span, effort_hours) has no home "
-                "in the current models; apply is blocked pending the CTO's decision (see findings)"))
         creates.append(f"{spec.kind} #{spec.position}: {spec.title}")
     if scaffold.description:
         creates.append("Course description (prose) -> Course.body")
@@ -352,7 +348,25 @@ def course_to_scaffold_text(course, group: Group, ignored: list[str] | None = No
     description = (course.body or course.summary or "").strip()
     if description:
         text += f"\n## Description\n\n{description}\n"
+    for module in course.modules.filter(deleted_at__isnull=True).order_by("order_index", "created_at"):
+        text += module_to_scaffold_text(module)
     return text
+
+
+def module_to_scaffold_text(module) -> str:
+    """Render one earthlab.Module as a `## Module:` block. Empty fields are omitted, so readiness sees them as missing."""
+    data: dict[str, Any] = {}
+    for key in ("summary", "audience", "expectations", "span"):
+        value = getattr(module, key)
+        if not _empty(value):
+            data[key] = value
+    if module.effort_hours is not None:
+        hours = float(module.effort_hours)
+        data["effort_hours"] = int(hours) if hours.is_integer() else hours
+    if module.content_pointer:
+        data["content"] = module.content_pointer
+    block = yaml.safe_dump(data, sort_keys=False, allow_unicode=True).rstrip() if data else "{}"
+    return f"\n## Module: {module.title}\n\n```yaml\n{block}\n```\n"
 
 
 def plan_to_dict(plan: Plan) -> dict[str, Any]:

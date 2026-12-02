@@ -36,6 +36,21 @@ class Module(BaseModel):
         help_text="UUID reference to Stackroom Library (loose — resolved via REST at CP3+)",
     )
 
+    # Scaffold metadata (blank-page course surface, Slice 2). All nullable: a
+    # module may be only a title until its steward fills the rest in.
+    summary = models.TextField(null=True, blank=True)
+    audience = models.TextField(null=True, blank=True)
+    expectations = models.JSONField(
+        null=True, blank=True,
+        help_text="List of optimistic expectations ('Likely able to ...'), not rails",
+    )
+    span = models.CharField(max_length=64, null=True, blank=True, help_text="Calendar span, e.g. '1 week'")
+    effort_hours = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        help_text="Hours of effort across the span",
+    )
+    content_pointer = models.CharField(max_length=512, null=True, blank=True)
+
     class Meta:
         ordering = ["course", "order_index"]
         indexes = []
