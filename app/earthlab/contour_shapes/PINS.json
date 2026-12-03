@@ -1,5 +1,5 @@
 {
-  "puddlejump_commit": "4fa73d8b",
+  "puddlejump_commit": "95352051",
   "files": {
     "education/course.shape.yaml": {
       "source": "reference/contour/_proposed/education-course-0.2.0/education/course.shape.yaml",
@@ -21,7 +21,7 @@
       "source": "reference/contour/_proposed/education-course-0.2.0/shared/composition_envelope.schema.json",
       "sha256": "526b73f71014ad965b52858489f6961a7f7ece2f1e87e2b64ca7307d351c2901"
     },
-    "course-one-scaffold.md": {
+    "examples/course-one-scaffold.md": {
       "source": "zz/course-one-scaffold.md",
       "sha256": "2ff6f1e0f95e25734ce5cc240a29434a6d78dbeca237fac93795691103b1ba96"
     }

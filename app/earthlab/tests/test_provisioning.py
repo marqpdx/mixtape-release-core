@@ -16,7 +16,8 @@ title: "Synthetic Course"
 sponsor: group:synthetic-group
 steward: submitter
 delivery: self-guided
-span_weeks: 1
+format: self_paced
+span: {amount: 1, unit: week}
 status: draft
 ignored: [template]
 cohort: {capacity: 5, fee: 0, start: unset}
@@ -30,7 +31,7 @@ MODULE = """
 ```yaml
 summary: s
 audience: a
-expectations: [e]
+learning_objectives: [e]
 span: 1 week
 effort_hours: 1
 content: src.md#intro
@@ -67,9 +68,21 @@ class ProvisionDryRunTests(TestCase):
         plan = self._plan(HEADER + MODULE, user="ghost")
         self.assertEqual(plan.state, RED)
 
-    def test_missing_required_module_field_is_red(self):
+    def test_missing_ready_module_field_is_yellow_not_red(self):
         plan = self._plan(HEADER + MODULE.replace("summary: s\n", ""))
-        self.assertTrue(any(f.level == RED and "summary" in f.message for f in plan.findings))
+        self.assertTrue(any(f.level == YELLOW and "'summary'" in f.message for f in plan.findings))
+        self.assertFalse(any(f.level == RED for f in plan.findings))
+
+    def test_a_value_the_shape_rejects_is_red(self):
+        plan = self._plan((HEADER + MODULE).replace("format: self_paced", "format: telepathy"))
+        self.assertTrue(any(f.level == RED and "'format'" in f.message for f in plan.findings))
+        plan = self._plan(HEADER + MODULE.replace("span: 1 week", "span: soon"))
+        self.assertTrue(any(f.level == RED and "span" in f.message for f in plan.findings))
+
+    def test_a_field_with_no_column_yet_is_reported_not_applied(self):
+        plan = self._plan((HEADER + MODULE).replace("status: draft", "status: draft\ncredits: '2'"))
+        self.assertTrue(any(f.level == YELLOW and "'credits'" in f.message and "no column" in f.message
+                            for f in plan.findings))
 
     def test_unknown_key_goes_to_extras_and_is_reported(self):
         plan = self._plan(HEADER.replace("extras: {}", "extras: {}\ntestimonial: hi") + MODULE)

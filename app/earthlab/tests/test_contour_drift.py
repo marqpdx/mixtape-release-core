@@ -1,5 +1,5 @@
 # The drift guard: Contour Shape == binding == model == API == scaffold.
-# Runs on pinned copies of the Contour drafts (tests/fixtures/contour/, PINS.json) because
+# Runs on core's pinned copies of the Contour drafts (earthlab/contour_shapes/, PINS.json) because
 # core's CI cannot see Puddlejump. Synthetic data only.
 import hashlib
 import json
@@ -16,7 +16,7 @@ from earthlab.models import Course, Module
 from earthlab.provisioning import course_to_scaffold_text
 from earthlab.tests.test_course_surface_api import _SurfaceBase
 
-FIX = Path(__file__).parent / "fixtures" / "contour"
+FIX = Path(__file__).resolve().parents[1] / "contour_shapes"   # core's pinned copies
 SIBLING = Path(__file__).resolve().parents[4] / "puddlejump"   # release/puddlejump, absent in CI
 
 # Keys the scaffold header carries that are not Course Shape fields.
@@ -40,7 +40,7 @@ class FixtureHonestyTests(unittest.TestCase):
     def test_fixtures_match_their_pins(self):
         for name, pin in _json("PINS.json")["files"].items():
             digest = hashlib.sha256((FIX / name).read_bytes()).hexdigest()
-            self.assertEqual(digest, pin["sha256"], f"{name} changed without sync_fixtures.py")
+            self.assertEqual(digest, pin["sha256"], f"{name} changed without sync_contour.py")
 
     def test_fixtures_match_contour_when_it_is_checked_out(self):
         if not SIBLING.exists():
@@ -50,7 +50,7 @@ class FixtureHonestyTests(unittest.TestCase):
             if source.exists():
                 self.assertEqual(
                     hashlib.sha256(source.read_bytes()).hexdigest(), pin["sha256"],
-                    f"Contour moved on: {pin['source']} differs from core's copy. Run sync_fixtures.py",
+                    f"Contour moved on: {pin['source']} differs from core's copy. Run contour_shapes/sync_contour.py",
                 )
 
 
@@ -119,7 +119,7 @@ class ScaffoldMatchesTheShapeTests(unittest.TestCase):
 
     @staticmethod
     def _blocks():
-        text = (FIX / "course-one-scaffold.md").read_text(encoding="utf-8")
+        text = (FIX / "examples" / "course-one-scaffold.md").read_text(encoding="utf-8")
         header = yaml.safe_load(re.search(r"```yaml\n(.*?)```", text, re.S).group(1))
         modules = []
         for title, body in re.findall(r"## Module: (.*?)\n.*?```yaml\n(.*?)```", text, re.S):
@@ -146,16 +146,60 @@ class ScaffoldMatchesTheShapeTests(unittest.TestCase):
 
 
 class RoundTripTests(_SurfaceBase):
-    """record -> scaffold must carry every bound field. KNOWN GAP until provisioning.py reads
-    the Shape and binding (step 4): the exporter still writes the hard-coded 0.1 vocabulary.
-    expectedFailure turns into a failure the day it starts passing: the cue to remove it."""
+    """record -> scaffold -> parse must carry every bound field, and the plan must not be red."""
 
-    @unittest.expectedFailure
-    def test_export_emits_every_bound_scaffold_key(self):
+    def _full_course(self):
+        from decimal import Decimal
+        from django.contrib.contenttypes.models import ContentType
         from groups.models import Group
-        made = self._make("Round Trip", summary="One line.", body="Long form.")
-        record = Course.objects.get(slug=made["slug"])
-        text = course_to_scaffold_text(record, Group.objects.get(slug="surface-group"))
-        header = yaml.safe_load(re.search(r"```yaml\n(.*?)```", text, re.S).group(1))
-        wanted = {scaffold_key("course", f) for f in ("title", "summary", "learning_objectives", "format")}
-        self.assertLessEqual(wanted, set(header))
+        group = Group.objects.get(slug="surface-group")
+        course = Course.objects.create(
+            title="Round Trip", body="Long form.", summary="One line.",
+            learning_objectives=["Likely able to x."], delivery_type="hybrid",
+            difficulty_level="beginner", estimated_duration=555,
+            sponsor_content_type=ContentType.objects.get_for_model(Group), sponsor_object_id=group.id)
+        Module.objects.create(
+            course=course, title="First", order_index=1, summary="s", audience="a",
+            expectations=["Likely able to y."], span="1 week", effort_hours=Decimal("2.5"),
+            content_pointer="doc.md#one")
+        return group, course
+
+    def test_every_bound_key_is_exported_and_parses_back(self):
+        from earthlab.provisioning import build_plan, parse_scaffold_text
+        group, course = self._full_course()
+        text = course_to_scaffold_text(course, group)
+        scaffold = parse_scaffold_text(text, Path("/nonexistent/round-trip.md"))
+        header = scaffold.header
+        for field_name, spec in load_binding()["course"]["bound"].items():
+            if field_name not in ("title", "description"):
+                self.assertIn(spec["scaffold"], header, f"export dropped course.{field_name}")
+        self.assertEqual(header["estimated_total_course_hours"], 9.25)      # 555 minutes
+        self.assertEqual(header["format"], "hybrid")
+        self.assertEqual(scaffold.description, "Long form.")
+        module = scaffold.modules[0]
+        for field_name, spec in load_binding()["module"]["bound"].items():
+            if field_name != "title":
+                self.assertIn(spec["scaffold"], module.fields, f"export dropped module.{field_name}")
+        self.assertEqual(module.fields["learning_objectives"], ["Likely able to y."])
+        self.assertEqual(module.fields["id"], str(Module.objects.get(course=course).id))
+        self.assertEqual(scaffold.parse_findings, [])
+        plan = build_plan(scaffold, submitter_username=self.user.username, record_exists_ok=True)
+        self.assertFalse([f for f in plan.findings if f.level == "red"], plan.findings)
+        self.assertFalse([f for f in plan.findings if "unknown key" in f.message], plan.findings)
+
+
+class CourseOneIsTheTestCaseTests(_SurfaceBase):
+    """zz/course-one-scaffold.md, read by the real parser and planner."""
+
+    def test_course_one_plans_without_red_or_unknown_keys(self):
+        from earthlab.provisioning import build_plan, parse_scaffold_text
+        from groups.services.groups import GroupService
+        from groups.models.dec_enums import GroupType
+        GroupService.create_group(title="Mindful", group_type=GroupType.COMMUNITY,
+                                  created_by=self.user, slug="mindful-brilliance")
+        path = FIX / "examples" / "course-one-scaffold.md"
+        scaffold = parse_scaffold_text(path.read_text(encoding="utf-8"), path)
+        plan = build_plan(scaffold, submitter_username=self.user.username)
+        self.assertFalse([f for f in plan.findings if f.level == "red"], plan.findings)
+        self.assertFalse([f for f in plan.findings if "unknown key" in f.message], plan.findings)
+        self.assertEqual(len(scaffold.modules), 4)

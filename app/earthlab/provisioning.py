@@ -25,25 +25,41 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.utils.text import slugify
 
+import jsonschema
+
+from earthlab.binding import envelope_schema, load_binding, schema, shape
 from groups.models import Group
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
-COURSE_KEYS = {
-    "shape", "template", "title", "sponsor", "steward", "delivery", "span_weeks",
-    "status", "ignored", "cohort", "gathering", "extras",
-}
-COURSE_REQ = ("shape", "title", "sponsor", "steward", "status")
-COURSE_OPT = ("template", "delivery", "span_weeks", "cohort", "gathering")
+# The vocabulary is read from the Contour Shapes and the envelope schema (earthlab/binding.py),
+# not written here. What stays in Python is the mechanism (parse, validate, plan) and the
+# run-level blocks that have no Shape yet: cohort, gathering and delivery wait for the
+# education.course_run Shape.
+_COURSE = shape("course")
+_MODULE = shape("module")
+_ENVELOPE = envelope_schema()
+
+ENVELOPE_KEYS = set(_ENVELOPE["properties"])
+ENVELOPE_REQ = tuple(_ENVELOPE["required"])          # shape, sponsor, steward, status
+ENVELOPE_OPT = ("template",)
+RUN_KEYS = ("delivery", "cohort", "gathering")        # run-level; no Shape yet
+COURSE_FIELDS = set(_COURSE["field_definitions"])
+COURSE_REQ = tuple(_COURSE["required_fields"])        # title
+COURSE_READY = tuple(_COURSE["ready_fields"])
+COURSE_KEYS = COURSE_FIELDS | ENVELOPE_KEYS | set(RUN_KEYS)
+MODULE_FIELDS = set(_MODULE["field_definitions"]) - {"title"}   # the title is the heading
+MODULE_REQ = tuple(k for k in _MODULE["required_fields"] if k != "title")
+MODULE_READY = tuple(_MODULE["ready_fields"])
+MODULE_KEYS = MODULE_FIELDS
 COHORT_KEYS = {"capacity", "fee", "start"}
 GATHERING_KEYS = {"week", "minutes", "mode", "scheduled_at"}
-MODULE_KEYS = {"summary", "audience", "expectations", "span", "effort_hours", "content"}
-MODULE_REQ = ("summary", "expectations", "span", "effort_hours")
-MODULE_OPT = ("audience", "content")
+COURSE_SHAPE_NAMES = ("Course", _COURSE["id"])
 
-# scaffold delivery word -> earthlab.choices.DeliveryType value.
-# Only the unambiguous mapping is made; others are reported, never guessed.
-DELIVERY_MAP = {"self-guided": "self_paced"}
+
+def _pending(entity: str) -> dict[str, str]:
+    """Shape fields with no column yet, with the reason the binding gives."""
+    return load_binding()[entity]["pending"]
 
 UNSET = "unset"
 
@@ -162,6 +178,53 @@ def _check_pointer(pointer: str, base: Path) -> Finding | None:
     return None
 
 
+_SPAN_TEXT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(hour|day|week|month)s?\s*$", re.I)
+
+
+def _span(value: Any) -> dict[str, Any] | None:
+    """A span as {amount, unit}. The scaffold may write it as text ('1 week'); both mean the same."""
+    if isinstance(value, dict):
+        return value
+    match = _SPAN_TEXT.match(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    amount = float(match.group(1))
+    return {"amount": int(amount) if amount.is_integer() else amount, "unit": match.group(2).lower()}
+
+
+def _record(fields: dict[str, Any], allowed: set[str]) -> dict[str, Any]:
+    """The domain fields of a block as the Shape's schema sees them: known keys, empty values left out."""
+    record = {k: v for k, v in fields.items() if k in allowed and not _empty(v)}
+    if "span" in record:
+        record["span"] = _span(record["span"]) or record["span"]
+    return record
+
+
+def _course_record(scaffold: "Scaffold") -> dict[str, Any]:
+    record = _record(scaffold.header, COURSE_FIELDS)
+    if scaffold.description:
+        record["description"] = scaffold.description
+    return record
+
+
+def _module_record(spec: "ModuleSpec") -> dict[str, Any]:
+    record = _record(spec.fields, MODULE_FIELDS)
+    record["title"] = spec.title
+    return record
+
+
+def _shape_findings(entity: str, where: str, record: dict[str, Any], allowed: set[str]) -> list[Finding]:
+    """Red findings for values the Shape's schema rejects (a wrong enum, a bad span, a wrong type).
+    Missing required fields are reported by the caller, so 'required' errors are skipped here."""
+    out = []
+    for err in jsonschema.Draft7Validator(schema(entity)).iter_errors(record):
+        if err.validator == "required":
+            continue
+        field_name = ".".join(str(p) for p in err.path) or "(record)"
+        out.append(Finding(RED, where, f"'{field_name}' does not match the {entity} Shape: {err.message}"))
+    return out
+
+
 @dataclass
 class Plan:
     state: str
@@ -184,13 +247,14 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
     exists: list[str] = []
     unset: list[str] = []
 
-    for key in COURSE_REQ:
+    for key in ENVELOPE_REQ + COURSE_REQ:
         if _empty(h.get(key)):
             findings.append(Finding(RED, "course", f"required field '{key}' is empty"))
-    if h.get("shape") not in (None, "Course"):
-        findings.append(Finding(RED, "course", f"shape '{h.get('shape')}' is not 'Course'"))
+    if h.get("shape") not in (None, *COURSE_SHAPE_NAMES):
+        findings.append(Finding(RED, "course", f"shape '{h.get('shape')}' is not '{COURSE_SHAPE_NAMES[0]}'"))
     if h.get("status") not in (None, "draft"):
         findings.append(Finding(RED, "course", "status must be 'draft' from this script"))
+    findings.extend(_shape_findings("course", "course", _course_record(scaffold), COURSE_FIELDS))
 
     # Sponsor: Group by slug.
     group = None
@@ -216,15 +280,23 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
     elif h.get("steward"):
         findings.append(Finding(RED, "steward", "only 'submitter' is supported"))
 
-    # Optional fields: yellow unless ticked ignored.
-    for key in COURSE_OPT:
-        if _empty(h.get(key)) and key not in ignored:
+    # Ready fields and run-level blocks: yellow unless ticked ignored. A ready field the record
+    # has no column for yet cannot be filled, so it is reported once as information, not as work.
+    pending = _pending("course")
+    for key in ENVELOPE_OPT + RUN_KEYS + COURSE_READY:
+        value = scaffold.description if key == "description" else h.get(key)
+        if key in pending:
+            if _empty(value):
+                findings.append(Finding(GREEN, "course", f"'{key}' has no place in the record yet ({pending[key]}); not checked"))
+            continue
+        if _empty(value) and key not in ignored:
             findings.append(Finding(YELLOW, "course", f"optional '{key}' is empty and not in ignored"))
-    if not scaffold.description and "description" not in ignored:
-        findings.append(Finding(YELLOW, "course", "optional 'description' is empty and not in ignored"))
-    delivery = h.get("delivery")
-    if delivery and delivery not in DELIVERY_MAP:
-        findings.append(Finding(YELLOW, "delivery", f"'{delivery}' has no unambiguous DeliveryType; left to default"))
+    for key in pending:
+        if key in COURSE_FIELDS and not _empty(h.get(key)):
+            findings.append(Finding(YELLOW, "course", f"'{key}' has no column yet; kept in the scaffold, not applied"))
+    if h.get("delivery"):
+        findings.append(Finding(YELLOW, "delivery",
+                                f"'{h.get('delivery')}' is how a run goes; the course run has no Shape yet, so it is kept, not applied"))
 
     # Existing course?
     title = h.get("title") or ""
@@ -279,9 +351,16 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
             for key in MODULE_REQ:
                 if _empty(spec.fields.get(key)):
                     findings.append(Finding(RED, where, f"required field '{key}' is empty"))
-            for key in MODULE_OPT:
+            mpending = _pending("module")
+            for key in MODULE_READY:
+                if key in mpending:
+                    continue
                 if _empty(spec.fields.get(key)) and key not in ignored:
                     findings.append(Finding(YELLOW, where, f"optional '{key}' is empty and not in ignored"))
+            for key in mpending:
+                if key in MODULE_FIELDS and not _empty(spec.fields.get(key)):
+                    findings.append(Finding(YELLOW, where, f"'{key}' has no column yet; kept in the scaffold, not applied"))
+            findings.extend(_shape_findings("module", where, _module_record(spec), MODULE_FIELDS | {"title"}))
             pointer = spec.fields.get("content")
             if pointer:
                 bad = _check_pointer(pointer, base)
@@ -327,25 +406,47 @@ def render_plan(plan: Plan) -> str:
 
 # ---- Blank-page surface (Slice 1): the record as scaffold markdown, and the plan as JSON ----
 
-_DELIVERY_WORD = {v: k for k, v in DELIVERY_MAP.items()}
+def _export_value(spec: dict[str, Any], obj: Any, entity: str, field_name: str) -> Any:
+    """One bound field's value, out of the model and into the Shape's terms (binding transform)."""
+    value = getattr(obj, spec["model"])
+    value = getattr(value, "value", value)       # a Django choice enum is written as its plain value
+    transform = spec.get("transform")
+    if value is None:
+        return None
+    if transform == "hours_to_minutes":          # stored as minutes; the Shape speaks hours
+        hours = value / 60
+        return int(hours) if float(hours).is_integer() else round(hours, 2)
+    if field_name == "id":
+        return str(value)
+    if field_name == "effort_hours":
+        hours = float(value)
+        return int(hours) if hours.is_integer() else hours
+    return value
 
 
 def course_to_scaffold_text(course, group: Group, ignored: list[str] | None = None) -> str:
-    """Render a Course record as scaffold markdown (course level only; modules arrive in Slice 2)."""
-    header = {
+    """Render a Course record as scaffold markdown. Which fields appear, and under which key,
+    comes from the binding; empty fields are left out so readiness sees them as missing."""
+    ignorable = set(ENVELOPE_OPT) | set(RUN_KEYS) | set(COURSE_READY) | set(MODULE_READY) | {"description"}
+    header: dict[str, Any] = {
         "shape": "Course",
         "template": None,
         "title": course.title,
         "sponsor": f"group:{group.slug}",
         "steward": "submitter",
-        "delivery": _DELIVERY_WORD.get(course.delivery_type, course.delivery_type) or None,
-        "status": course.status,
-        "ignored": [k for k in (ignored or []) if k in COURSE_OPT or k == "description"],
-        "extras": {},
+        "status": getattr(course.status, "value", course.status),
+        "ignored": [k for k in (ignored or []) if k in ignorable],
     }
+    for name, spec in load_binding()["course"]["bound"].items():
+        if name in ("title", "description"):
+            continue
+        value = _export_value(spec, course, "course", name)
+        if not _empty(value):
+            header[spec["scaffold"]] = value
+    header["extras"] = {}
     block = yaml.safe_dump(header, sort_keys=False, allow_unicode=True).rstrip()
     text = f"```yaml\n{block}\n```\n"
-    description = (course.body or course.summary or "").strip()
+    description = (course.body or "").strip()
     if description:
         text += f"\n## Description\n\n{description}\n"
     for module in course.modules.filter(deleted_at__isnull=True).order_by("order_index", "created_at"):
@@ -354,17 +455,14 @@ def course_to_scaffold_text(course, group: Group, ignored: list[str] | None = No
 
 
 def module_to_scaffold_text(module) -> str:
-    """Render one earthlab.Module as a `## Module:` block. Empty fields are omitted, so readiness sees them as missing."""
+    """Render one earthlab.Module as a `## Module:` block, from the binding. Empty fields are omitted."""
     data: dict[str, Any] = {}
-    for key in ("summary", "audience", "expectations", "span"):
-        value = getattr(module, key)
+    for name, spec in load_binding()["module"]["bound"].items():
+        if name == "title":
+            continue
+        value = _export_value(spec, module, "module", name)
         if not _empty(value):
-            data[key] = value
-    if module.effort_hours is not None:
-        hours = float(module.effort_hours)
-        data["effort_hours"] = int(hours) if hours.is_integer() else hours
-    if module.content_pointer:
-        data["content"] = module.content_pointer
+            data[spec["scaffold"]] = value
     block = yaml.safe_dump(data, sort_keys=False, allow_unicode=True).rstrip() if data else "{}"
     return f"\n## Module: {module.title}\n\n```yaml\n{block}\n```\n"
 
