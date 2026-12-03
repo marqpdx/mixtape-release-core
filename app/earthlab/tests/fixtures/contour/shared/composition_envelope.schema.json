@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:contour:shared.composition_envelope:0.1.0",
+  "title": "Composition envelope: who a record belongs to and where it stands (not what it is about)",
+  "type": "object",
+  "properties": {
+    "shape": {"type": "string", "minLength": 1},
+    "shape_version": {"type": "string", "minLength": 1},
+    "template": {"type": ["string", "null"]},
+    "sponsor": {"type": "string", "pattern": "^(group|user):[^\\s]+$"},
+    "steward": {"type": "string", "minLength": 1},
+    "status": {"enum": ["draft", "published", "archived"]},
+    "ignored": {"type": "array", "items": {"type": "string"}},
+    "extras": {"type": "object"}
+  },
+  "required": ["shape", "sponsor", "steward", "status"],
+  "additionalProperties": false
+}

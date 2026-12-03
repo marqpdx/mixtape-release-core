@@ -1,0 +1,95 @@
+# earthlab/contour_binding.yaml
+#
+# The binding: how each field of a Contour Shape lands in EarthLab's model, API output and
+# scaffold. Contour stays free of table names (paper section 11); this file is where they
+# live. The drift guard (tests/test_contour_drift.py) fails when the Shape, the model, the
+# serializer or this file disagree. Every field is in exactly one list:
+#   bound     the Shape field has a home in the model (and API, scaffold)
+#   pending   the Shape field has no column yet (a reason is required)
+#   envelope  a concept the composition envelope owns (status, sponsor, ignored)
+#   internal  a model or API field the Shape has no meaning for (a reason is required)
+#
+# Source of meaning: Contour (education.course 0.2.0, education.module 0.1.0, both
+# _proposed until activation). Update this file when the Shape changes, never the reverse.
+
+course:
+  shape: education.course
+  shape_version: 0.2.0
+  model: earthlab.Course
+  bound:
+    title:               {model: title, api: title, scaffold: title}
+    summary:             {model: summary, api: summary, scaffold: summary}
+    description:         {model: body, api: body, scaffold: "## Description"}
+    learning_objectives: {model: learning_objectives, api: learning_objectives, scaffold: learning_objectives}
+    format:              {model: delivery_type, api: delivery_type, scaffold: format}
+    difficulty_level:    {model: difficulty_level, api: difficulty_level, scaffold: difficulty_level}
+    estimated_total_course_hours:
+      model: estimated_duration            # stored in MINUTES; the Shape speaks hours
+      api: estimated_duration
+      scaffold: estimated_total_course_hours
+      transform: hours_to_minutes
+  pending:
+    course_code: no column yet
+    audience: no column yet
+    expectations: no column yet (participation commitments)
+    schedule: no column yet; free text, belongs with the course run's gatherings
+    instructor: Course has author and author_name; mapping to a person is undecided
+    span: no column yet ({amount, unit}); the scaffold header's span_weeks was never stored
+    estimated_effort_hours_per_week: no column yet; derivable from the modules
+    credits: no column yet
+    prerequisites: no column yet
+    notes: no column yet
+    uncertain: extraction-time only; never stored on a record
+  envelope:
+    status:   {model: [status], api: status, scaffold: status}
+    ignored:  {model: [ignored], api: ignored, scaffold: ignored}
+    sponsor:  {model: [sponsor_content_type, sponsor_object_id], api: null, scaffold: sponsor}
+  internal:
+    model:
+      id: identity
+      slug: derived from title
+      slug_history: slug bookkeeping
+      slug_is_custom: slug bookkeeping
+      flow_mode: sequencing, set by CuratedSequenceMixin
+      author: the steward is resolved by provisioning, not stored as a Shape field
+      author_name: as author
+      submitted_by: as author
+      published_at: lifecycle timestamp, owned by publish
+      created_at: audit
+      updated_at: audit
+      deleted_at: soft delete
+    api:
+      id: identity
+      slug: derived from title
+      flow_mode: sequencing
+      created_at: audit
+      updated_at: audit
+
+module:
+  shape: education.module
+  shape_version: 0.1.0
+  model: earthlab.Module
+  bound:
+    id:                  {model: id, api: id, scaffold: id}
+    title:               {model: title, api: title, scaffold: title}
+    summary:             {model: summary, api: summary, scaffold: summary}
+    audience:            {model: audience, api: audience, scaffold: audience}
+    # The model column and API key are still called "expectations" but hold OUTCOMES.
+    # Renaming the column to learning_objectives is the clean fix (a rename migration).
+    learning_objectives: {model: expectations, api: expectations, scaffold: learning_objectives}
+    span:                {model: span, api: span, scaffold: span, transform: text_to_amount_unit}
+    effort_hours:        {model: effort_hours, api: effort_hours, scaffold: effort_hours}
+    content:             {model: content_pointer, api: content_pointer, scaffold: content}
+  pending:
+    expectations: no column yet (participation commitments for the module)
+  envelope: {}
+  internal:
+    model:
+      course: parent link
+      order_index: position follows the order of the blocks
+      library_id: loose Stackroom Library reference
+      created_at: audit
+      updated_at: audit
+      deleted_at: soft delete
+    api:
+      order_index: position

@@ -1,0 +1,79 @@
+# Shape: education.module
+# Status: draft (proposed 0.1.0)
+# Version: 0.1.0
+# Created: 2026-12-03
+# Source: EarthLab earthlab.Module (core migration 0004) and the course scaffold's Module block
+
+id: education.module
+name: Module
+version: 0.1.0
+status: draft
+verticals:
+  - education
+
+description: >
+  A unit of a course: a bundle of intended learning with its own summary, audience,
+  optimistic learning objectives (outcomes, not rails), calendar span and effort. In EarthLab it wraps a
+  Stackroom Library. Not the Canvas "module" (a content container); that is a different thing.
+
+synonyms:
+  - unit
+  - section
+
+disambiguation:
+  - "In some institutions 'module' means a whole course; here it is always a part of one."
+
+parents:
+  - education.course
+
+children:
+  - education.lesson
+
+required_fields:
+  - title
+
+ready_fields:         # PROPOSED NEW KEY, as in course.shape.yaml
+  - summary
+  - learning_objectives
+  - span
+  - effort_hours
+
+optional_fields:      # every non-required field (required <= ready <= all)
+  - id
+  - summary
+  - audience
+  - learning_objectives
+  - expectations
+  - span
+  - effort_hours
+  - content
+
+field_definitions:
+  id: {type: string, format: uuid}   # stable identity; absent while composing, present once saved and on every round trip
+  title: {type: string, minLength: 1}
+  summary: {type: string}
+  audience: {type: string}
+  learning_objectives: {type: array, items: {type: string, minLength: 1}}   # OUTCOMES, "Likely able to ..." (EarthLab column: expectations)
+  expectations: {type: array, items: {type: string, minLength: 1}}          # PARTICIPATION commitments specific to this module
+  span: {type: object, properties: {amount: {type: number, exclusiveMinimum: 0}, unit: {enum: [hour, day, week, month]}}, required: [amount, unit]}
+  effort_hours: {type: number, minimum: 0}                           # total hours of work outside sessions across the module's span
+  content: {type: string}                                            # pointer: <file>#<section>; not copied
+
+field_labels:
+  summary: [summary, about, what this module covers]
+  audience: [audience, for whom]
+  learning_objectives: [objectives, learning objectives, outcomes, by the end]
+  expectations: [expectations, participation, requirements]
+  span: [span, duration, length]
+  effort_hours: [effort, hours, effort hours]
+
+companion_files:
+  schema: module.schema.json
+
+output_contract:
+  records_shape_id: true
+  records_shape_version: true
+  produces_json: true
+  produces_markdown: true
+  preserves_original_text: true
+  preserves_uncertainty: true

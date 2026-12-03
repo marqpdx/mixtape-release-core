@@ -1,0 +1,29 @@
+{
+  "puddlejump_commit": "4fa73d8b",
+  "files": {
+    "education/course.shape.yaml": {
+      "source": "reference/contour/_proposed/education-course-0.2.0/education/course.shape.yaml",
+      "sha256": "2ded0fae77363e30293c07e72a5300e0d8696743953872fe21b7991795df176b"
+    },
+    "education/course.schema.json": {
+      "source": "reference/contour/_proposed/education-course-0.2.0/education/course.schema.json",
+      "sha256": "1ae9d1f894ef30c821994af889b26aab031e45626568534216b0074064ecdcc3"
+    },
+    "education/module.shape.yaml": {
+      "source": "reference/contour/_proposed/education-course-0.2.0/education/module.shape.yaml",
+      "sha256": "aaf6c76e3d398a40cc7b2bfef68a8d309c354d2ed10eedceac9b18636cbe3411"
+    },
+    "education/module.schema.json": {
+      "source": "reference/contour/_proposed/education-course-0.2.0/education/module.schema.json",
+      "sha256": "ae2f6cdf62d2c32e7592de7a18bb95df6e0d8ff8395f65c2bab9d5aa920538ea"
+    },
+    "shared/composition_envelope.schema.json": {
+      "source": "reference/contour/_proposed/education-course-0.2.0/shared/composition_envelope.schema.json",
+      "sha256": "526b73f71014ad965b52858489f6961a7f7ece2f1e87e2b64ca7307d351c2901"
+    },
+    "course-one-scaffold.md": {
+      "source": "zz/course-one-scaffold.md",
+      "sha256": "2ff6f1e0f95e25734ce5cc240a29434a6d78dbeca237fac93795691103b1ba96"
+    }
+  }
+}

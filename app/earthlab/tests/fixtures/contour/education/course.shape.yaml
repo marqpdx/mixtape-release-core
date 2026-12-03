@@ -1,0 +1,139 @@
+# Shape: education.course
+# Status: draft (proposed 0.2.0; 0.1.0 stays active until activation)
+# Version: 0.2.0
+# Created: 2026-12-03
+# Source: Canvas LMS API (course model), IMS Common Cartridge, LRMI schema.org/Course,
+#         plus EarthLab's Course model and the course scaffold (zz/course-scaffold-template.md)
+
+id: education.course
+name: Course
+version: 0.2.0
+status: draft
+verticals:
+  - education
+
+description: >
+  A structured educational offering with defined objectives, enrollment, and schedule.
+  May be a semester course, a workshop, a self-paced program, or a professional development unit.
+  The top-level container for most education vertical knowledge work. 0.2.0 adds the fields
+  EarthLab and the course scaffold carry (summary, audience, span, estimated hours, difficulty),
+  separates outcomes (learning_objectives) from participation commitments (expectations),
+  drops enrollment_term (a property of a course run, not of a course) and moves lifecycle,
+  sponsor, steward and ignored into the composition envelope.
+
+synonyms:
+  - class
+  - program
+  - training
+  - workshop
+  - seminar
+
+# "module" is no longer a synonym: education.module is its own Shape (see module.shape.yaml).
+
+envelope: shared.composition_envelope   # sponsor, steward, status (lifecycle), ignored, extras, shape id/version
+
+parents:
+  - education.curriculum
+  - education.program
+
+children:
+  - education.syllabus
+  - education.module
+  - education.lesson        # directly, or inside a module
+  - education.assignment
+  - education.assessment
+  - education.enrollment
+
+required_fields:      # enough to exist as a record
+  - title
+
+ready_fields:         # PROPOSED NEW KEY (README, question 1): what a course needs before it is ready to publish
+  - summary
+  - description
+  - learning_objectives
+  - format
+  - span
+
+optional_fields:      # every field that is not required, ready ones included (required <= ready <= all)
+  - course_code
+  - summary
+  - description
+  - audience
+  - learning_objectives
+  - expectations
+  - schedule
+  - instructor
+  - format
+  - span
+  - estimated_total_course_hours
+  - estimated_effort_hours_per_week
+  - difficulty_level
+  - credits
+  - prerequisites
+  - notes
+  - uncertain
+
+field_definitions:
+  title: {type: string, minLength: 1}
+  course_code: {type: string}
+  summary: {type: string}                 # one or two lines; the card text
+  description: {type: string}             # the long form (EarthLab: body)
+  audience: {type: string}                # who it is for. Who is *eligible* is enrollment's rule, not a field here
+  learning_objectives: {type: array, items: {type: string, minLength: 1}}   # OUTCOMES: what a learner leaves with
+  expectations: {type: array, items: {type: string, minLength: 1}}          # PARTICIPATION: be on time, attend all, hand in within 12 hours
+  schedule: {type: string}                # free text, an estimate: "Fri 5:15-9pm, Sat 9:45-5pm ... See the course run for exact dates."
+  instructor: {type: string}
+  format: {enum: [online, in_person, hybrid, self_paced]}   # hybrid = in person and online parts; self_paced = on the learner's own time
+  span: {type: object, properties: {amount: {type: number, exclusiveMinimum: 0}, unit: {enum: [hour, day, week, month]}}, required: [amount, unit]}   # calendar elapsed time: {1.5, hour}, {3, day}, {4, week}
+  estimated_total_course_hours: {type: number, minimum: 0}        # total time the course asks for, in hours (the weekend workshop: 17)
+  estimated_effort_hours_per_week: {type: number, minimum: 0}        # hours PER WEEK of work outside the course hours; author-set, derivable from the modules (see validation)
+  difficulty_level: {enum: [beginner, intermediate, advanced]}
+  credits: {type: string}
+  prerequisites: {type: string}
+  notes: {type: string}
+  uncertain:
+    type: array
+    items: {type: object, properties: {field: {type: string}, reason: {type: string}}, required: [field, reason], additionalProperties: false}
+
+field_labels:         # headings a person says or writes; keys never have synonyms
+  title: [title, name, course name]
+  course_code: [code, course code, catalog number]
+  summary: [summary, blurb, in brief]
+  description: [description, overview, about, body]
+  audience: [audience, for whom, who it is for]
+  expectations: [expectations, participation, requirements, ground rules]
+  estimated_total_course_hours: [hours, course hours, total hours]
+  estimated_effort_hours_per_week: [effort, hours per week, homework]
+  learning_objectives: [objectives, learning objectives, outcomes, by the end]
+  span: [span, duration, length]
+  format: [format, delivery, mode, modality]
+  prerequisites: [prerequisites, prior knowledge]
+
+changes_from_0_1_0:
+  - "status moves to the envelope (it is lifecycle, not a domain field)."
+  - "enrollment_term dropped (belongs on the course run)."
+  - "adds summary, audience, expectations (participation), span {amount, unit}, estimated_total_course_hours, estimated_effort_hours_per_week, difficulty_level."
+  - "format enum gains self_paced (EarthLab DeliveryType); hybrid means in-person and online parts."
+  - "adds ready_fields (proposed key), field_definitions and field_labels; optional_fields now lists every non-required field."
+  - "module removed from synonyms; education.module is a Shape; lesson added to children."
+
+companion_files:
+  schema: course.schema.json
+  validation: course.validation.md
+  extraction_guidance: course.extraction.md      # unchanged from 0.1.0 (active file)
+  markdown_template: course.template.md          # unchanged from 0.1.0 (active file)
+
+runtime:
+  first_use: ocr_shaping_pass
+  privacy:
+    complete: local_only
+    medium: ask_before_cloud
+    low: cloud_allowed_with_user_action
+
+output_contract:
+  records_shape_id: true
+  records_shape_version: true
+  produces_json: true
+  produces_markdown: true
+  preserves_original_text: true
+  preserves_uncertainty: true
