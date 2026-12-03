@@ -73,6 +73,7 @@ class Finding:
     level: str  # green | yellow | red (a "green" finding is informational)
     where: str
     message: str
+    field: str | None = None  # the Shape field the finding is about, when it is about one
 
 
 @dataclass
@@ -239,7 +240,7 @@ class Plan:
 
 
 def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
-               record_exists_ok: bool = False) -> Plan:
+               record_exists_ok: bool = False, check_pointers: bool = True) -> Plan:
     h = scaffold.header
     findings = list(scaffold.parse_findings)
     ignored = set(h.get("ignored") or [])
@@ -290,7 +291,7 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
                 findings.append(Finding(GREEN, "course", f"'{key}' has no place in the record yet ({pending[key]}); not checked"))
             continue
         if _empty(value) and key not in ignored:
-            findings.append(Finding(YELLOW, "course", f"optional '{key}' is empty and not in ignored"))
+            findings.append(Finding(YELLOW, "course", f"optional '{key}' is empty and not in ignored", key))
     for key in pending:
         if key in COURSE_FIELDS and not _empty(h.get(key)):
             findings.append(Finding(YELLOW, "course", f"'{key}' has no column yet; kept in the scaffold, not applied"))
@@ -304,7 +305,8 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
     if group and title:
         from earthlab.models import Course
         gct = ContentType.objects.get_for_model(Group)
-        found = Course.objects.filter(sponsor_content_type=gct, sponsor_object_id=group.id, slug=slug).first()
+        found = Course.objects.filter(sponsor_content_type=gct, sponsor_object_id=group.id, slug=slug,
+                                     deleted_at__isnull=True).first()
         if found and record_exists_ok:
             exists.append(f"Course '{title}' (slug {slug}, id {found.id}): this is the record being previewed")
         elif found:
@@ -319,7 +321,7 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
         scaffold.extras.setdefault("cohort", {})[key] = cohort[key]
         findings.append(Finding(YELLOW, "cohort", f"unknown key '{key}' kept in extras"))
     if cohort:
-        creates.append(f"CourseRun: max_enrollment={cohort.get('capacity')}, upcoming, dates unset")
+        creates.append(f"CourseRun: max_enrollment={cohort.get('capacity')}, upcoming, dates unset (not applied yet: the course run has no Shape)")
         if cohort.get("fee"):
             findings.append(Finding(RED, "cohort", "fee > 0: no payment tooling; refuse"))
         else:
@@ -356,13 +358,13 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
                 if key in mpending:
                     continue
                 if _empty(spec.fields.get(key)) and key not in ignored:
-                    findings.append(Finding(YELLOW, where, f"optional '{key}' is empty and not in ignored"))
+                    findings.append(Finding(YELLOW, where, f"optional '{key}' is empty and not in ignored", key))
             for key in mpending:
                 if key in MODULE_FIELDS and not _empty(spec.fields.get(key)):
                     findings.append(Finding(YELLOW, where, f"'{key}' has no column yet; kept in the scaffold, not applied"))
             findings.extend(_shape_findings("module", where, _module_record(spec), MODULE_FIELDS | {"title"}))
             pointer = spec.fields.get("content")
-            if pointer:
+            if pointer and check_pointers:
                 bad = _check_pointer(pointer, base)
                 if bad:
                     findings.append(Finding(bad.level, where, bad.message))
@@ -467,6 +469,91 @@ def module_to_scaffold_text(module) -> str:
     return f"\n## Module: {module.title}\n\n```yaml\n{block}\n```\n"
 
 
+# ---- Apply: write the records a confirmed plan describes ----
+
+class ApplyRefused(Exception):
+    """The plan cannot be applied (red, or the course already exists). Nothing was written."""
+
+
+def _span_text(value: Any) -> str | None:
+    """The module column keeps a span as text ('1 week'); the Shape speaks {amount, unit}."""
+    span = _span(value)
+    if not span:
+        return str(value) if value else None
+    amount = span["amount"]
+    return f"{amount:g} {span['unit']}{'' if amount == 1 else 's'}"
+
+
+def apply_plan(plan: Plan, *, user) -> dict[str, Any]:
+    """Create the draft Course and its Modules from a confirmed plan, in one transaction.
+
+    Refuses a red plan and a course that already exists (delete the old one first to reimport).
+    A module's `id`, when it is a free UUID, becomes the module's id, so identity survives a
+    delete-and-reimport. Not applied, and reported: lessons, cohort/gathering/delivery (run-level,
+    no Shape yet), fields with no column yet, extras."""
+    import uuid
+    from decimal import Decimal, InvalidOperation
+
+    from django.db import transaction
+
+    from earthlab.models import Course, Module
+
+    if plan.state == RED:
+        raise ApplyRefused("The plan is red; nothing was written.")
+    if any("already exists" in e for e in plan.exists):
+        raise ApplyRefused("A course with this slug already exists for the sponsor; delete it first to reimport.")
+    if plan.group is None or plan.steward is None:
+        raise ApplyRefused("The sponsor group or steward did not resolve; nothing was written.")
+
+    binding = load_binding()
+    header = plan.scaffold.header
+    fields: dict[str, Any] = {"title": header["title"], "body": plan.scaffold.description or ""}
+    for name, spec in binding["course"]["bound"].items():
+        if name in ("title", "description"):
+            continue
+        value = header.get(spec["scaffold"])
+        if _empty(value):
+            continue
+        if spec.get("transform") == "hours_to_minutes":
+            value = int(round(float(value) * 60))
+        fields[spec["model"]] = value
+    skipped = [f"{m.kind}: {m.title}" for m in plan.scaffold.modules if m.kind != "Module"]
+
+    with transaction.atomic():
+        course = Course(**fields, status="draft", author=plan.steward, submitted_by=plan.steward,
+                        ignored=list(header.get("ignored") or []))
+        course.set_sponsor(plan.group)
+        course.save()
+        made = 0
+        for spec in plan.scaffold.modules:
+            if spec.kind != "Module":
+                continue
+            data: dict[str, Any] = {"course": course, "title": spec.title, "order_index": spec.position}
+            for name, mspec in binding["module"]["bound"].items():
+                if name in ("title", "id"):
+                    continue
+                value = spec.fields.get(mspec["scaffold"])
+                if _empty(value):
+                    continue
+                if name == "span":
+                    value = _span_text(value)
+                elif name == "effort_hours":
+                    try:
+                        value = Decimal(str(value))
+                    except InvalidOperation:
+                        continue
+                data[mspec["model"]] = value
+            try:
+                wanted = uuid.UUID(str(spec.fields.get("id")))
+            except (ValueError, TypeError):
+                wanted = None
+            if wanted and not Module.objects.filter(pk=wanted).exists():
+                data["id"] = wanted
+            Module.objects.create(**data)
+            made += 1
+    return {"course": course, "modules": made, "skipped": skipped}
+
+
 def plan_to_dict(plan: Plan) -> dict[str, Any]:
     order = [RED, YELLOW, GREEN]
     return {
@@ -476,7 +563,7 @@ def plan_to_dict(plan: Plan) -> dict[str, Any]:
         "unset": plan.unset,
         "not_happening": plan.not_happening,
         "findings": [
-            {"level": f.level, "where": f.where, "message": f.message}
+            {"level": f.level, "where": f.where, "message": f.message, "field": f.field}
             for f in sorted(plan.findings, key=lambda f: order.index(f.level))
         ],
     }

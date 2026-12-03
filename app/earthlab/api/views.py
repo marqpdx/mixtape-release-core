@@ -129,6 +129,48 @@ def list_or_create_courses(request, group_slug):
     return Response(_serialize_course(course), status=201)
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def import_course(request, group_slug):
+    """
+    POST /api/earthlab/{group_slug}/courses/import — read a scaffold and show the plan; with
+    {"apply": true}, create the draft Course and its Modules.
+    Body: {"markdown": "<scaffold text>", "apply": false}
+    Preview writes nothing. Apply refuses a red plan, a sponsor other than this group, and a
+    course that already exists (delete it first to reimport).
+    """
+    from pathlib import Path
+    from earthlab.provisioning import (
+        ApplyRefused, Finding, RED, apply_plan, build_plan, parse_scaffold_text, plan_to_dict,
+    )
+    group, _ = _group_and_ct(group_slug)
+    text = request.data.get('markdown')
+    if not isinstance(text, str) or not text.strip():
+        return Response({'error': 'markdown is required'}, status=400)
+    scaffold = parse_scaffold_text(text, Path('/nonexistent') / 'import.md')
+    plan = build_plan(scaffold, submitter_username=request.user.username, check_pointers=False)
+    if plan.group is not None and plan.group.id != group.id:
+        plan.findings.append(Finding(RED, 'sponsor', f"the scaffold names group:{plan.group.slug}, not this group"))
+        plan.state = RED
+    data = plan_to_dict(plan)
+    if request.data.get('apply') is not True:
+        return Response(data)
+    try:
+        result = apply_plan(plan, user=request.user)
+    except ApplyRefused as exc:
+        data['error'] = str(exc)
+        return Response(data, status=409)
+    try:
+        from earthlab.producers import on_earthlab_course_updated
+        on_earthlab_course_updated(course=result['course'], group=group, actor_user=request.user)
+    except Exception:
+        pass
+    data['course'] = _serialize_course(result['course'])
+    data['modules_created'] = result['modules']
+    data['not_applied'] = result['skipped']
+    return Response(data, status=201)
+
+
 def _course_for(group_slug, course_slug):
     group, ct = _group_and_ct(group_slug)
     course = get_object_or_404(

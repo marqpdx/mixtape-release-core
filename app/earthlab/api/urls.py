@@ -7,6 +7,7 @@ from . import views
 urlpatterns = [
     # Courses
     path('<slug:group_slug>/courses', views.list_or_create_courses),
+    path('<slug:group_slug>/courses/import', views.import_course),
     path('<slug:group_slug>/courses/<slug:course_slug>', views.course_detail),
 
     path('<slug:group_slug>/courses/<slug:course_slug>/scaffold', views.course_scaffold),
