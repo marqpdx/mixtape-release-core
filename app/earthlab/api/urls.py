@@ -1,10 +1,17 @@
 # earthlab/api/urls.py
 from django.urls import path
-from . import views
+from . import views, participant_views
 
 # parent: api/earthlab/
 
 urlpatterns = [
+    # Participant (the learner's side)
+    path('me/enrollments', participant_views.my_enrollments),
+    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/learn', participant_views.run_learn),
+    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/modules/<uuid:module_id>/progress',
+         participant_views.set_module_progress),
+
+
     # Courses
     path('<slug:group_slug>/courses', views.list_or_create_courses),
     path('<slug:group_slug>/courses/import', views.import_course),
