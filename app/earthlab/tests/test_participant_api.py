@@ -89,3 +89,63 @@ class ParticipantApiTests(TestCase):
         self.assertEqual(self.client.post(url, {"status": "bogus"}, format="json").status_code, 400)
         self.client.force_authenticate(self.outsider)
         self.assertEqual(self.client.post(url, {"status": "completed"}, format="json").status_code, 404)
+
+
+class StewardEnrollmentTests(TestCase):
+    """A steward adds and drops learners; nobody else can."""
+
+    def setUp(self):
+        from groups.models import GroupMembership
+        User = get_user_model()
+        self.steward = User.objects.create_user(username="s-steward", password="x")
+        self.member = User.objects.create_user(username="s-member", password="x")
+        self.other_member = User.objects.create_user(username="s-other", password="x")
+        self.stranger = User.objects.create_user(username="s-stranger", password="x")
+        self.group = GroupService.create_group(
+            title="Steward Group", group_type=GroupType.COMMUNITY,
+            created_by=self.steward, slug="steward-group")
+        uct = ContentType.objects.get_for_model(User)
+        for u in (self.member, self.other_member):
+            GroupMembership.objects.create(
+                group=self.group, member_content_type=uct, member_object_id=u.pk,
+                roles=["member"], is_active=True, is_pending=False)
+        gct = ContentType.objects.get_for_model(Group)
+        self.course = Course.objects.create(
+            title="Craft", slug="craft", status=CourseStatus.PUBLISHED,
+            sponsor_content_type=gct, sponsor_object_id=self.group.id)
+        self.run = CourseRun.objects.create(course=self.course, title="Cohort One")
+        Module.objects.create(course=self.course, title="Week 1", order_index=0)
+        self.client = APIClient()
+        self.client.force_authenticate(self.steward)
+        self.url = f"/api/earthlab/steward-group/courses/craft/runs/{self.run.id}/enrollments"
+
+    def test_steward_adds_lists_and_drops_a_member(self):
+        r = self.client.post(self.url, {"username": "S-Member"}, format="json")  # case-insensitive
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json()["username"], "s-member")
+        again = self.client.post(self.url, {"username": "s-member"}, format="json")
+        self.assertEqual(again.status_code, 200)  # idempotent
+        rows = self.client.get(self.url).json()
+        self.assertEqual([x["username"] for x in rows], ["s-member"])
+        self.assertEqual((rows[0]["modules_completed"], rows[0]["modules_total"]), (0, 1))
+        dropped = self.client.delete(f"{self.url}/{rows[0]['id']}")
+        self.assertEqual(dropped.json()["status"], "dropped")
+        back = self.client.post(self.url, {"username": "s-member"}, format="json")
+        self.assertEqual(back.status_code, 201)  # re-enrolled
+        self.assertEqual(Enrollment.objects.filter(course_run=self.run).count(), 1)
+
+    def test_the_enrolled_member_can_then_learn(self):
+        self.client.post(self.url, {"username": "s-member"}, format="json")
+        self.client.force_authenticate(self.member)
+        r = self.client.get(f"/api/earthlab/steward-group/courses/craft/runs/{self.run.id}/learn")
+        self.assertEqual(r.status_code, 200)
+
+    def test_rejects_a_non_member_an_unknown_name_and_a_blank_name(self):
+        self.assertEqual(self.client.post(self.url, {"username": "s-stranger"}, format="json").status_code, 400)
+        self.assertEqual(self.client.post(self.url, {"username": "nobody"}, format="json").status_code, 404)
+        self.assertEqual(self.client.post(self.url, {"username": " "}, format="json").status_code, 400)
+
+    def test_a_plain_member_cannot_manage_enrolments(self):
+        self.client.force_authenticate(self.member)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.client.post(self.url, {"username": "s-other"}, format="json").status_code, 403)
