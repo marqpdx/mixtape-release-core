@@ -77,7 +77,10 @@ class Command(BaseCommand):
             deleted_at__isnull=True,
         ).first()
         if not course:
-            raise CommandError(f"No course {opts['course_slug']!r} in {group.slug}")
+            slugs = list(Course.objects.filter(
+                sponsor_content_type=ct, sponsor_object_id=group.id, deleted_at__isnull=True,
+            ).values_list("slug", flat=True))
+            raise CommandError(f"No course {opts['course_slug']!r} in {group.slug}. Courses there: {slugs or 'none'}")
 
         want = opts["module"].strip().lower()
         candidates = [m for m in Module.objects.filter(course=course, deleted_at__isnull=True)
