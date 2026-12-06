@@ -5,7 +5,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from earthlab.choices import CourseStatus, EnrollmentStatus
-from earthlab.models import Course, CourseRun, Enrollment, Module
+from earthlab.models import Course, CourseRun, Enrollment, Lesson, Module
 from groups.models import Group
 from groups.models.dec_enums import GroupType
 from groups.services.groups import GroupService
@@ -149,3 +149,105 @@ class StewardEnrollmentTests(TestCase):
         self.client.force_authenticate(self.member)
         self.assertEqual(self.client.get(self.url).status_code, 403)
         self.assertEqual(self.client.post(self.url, {"username": "s-other"}, format="json").status_code, 403)
+
+
+class ModuleLessonTests(TestCase):
+    """Every lesson belongs to a module: authoring link, learner's week content, reader, progress, importer."""
+
+    LESSONS_MD = (
+        "## Lesson: The vision\nminutes: 15\nsummary: Start from the experience.\n\n"
+        "Imagine a **captain's ready room**.\n\n### Dance backwards\n\n- capture\n- shape\n\n"
+        "## Lesson: Four Seeds\nminutes: 20\n\nA restaurant day.\n"
+    )
+
+    def setUp(self):
+        User = get_user_model()
+        self.steward = User.objects.create_user(username="l-steward", password="x")
+        self.learner = User.objects.create_user(username="l-learner", password="x")
+        self.group = GroupService.create_group(
+            title="Lesson Group", group_type=GroupType.COMMUNITY,
+            created_by=self.steward, slug="lesson-group")
+        gct = ContentType.objects.get_for_model(Group)
+        self.course = Course.objects.create(
+            title="Craft", slug="craft", status=CourseStatus.PUBLISHED,
+            sponsor_content_type=gct, sponsor_object_id=self.group.id)
+        self.run = CourseRun.objects.create(course=self.course, title="Cohort One")
+        self.m1 = Module.objects.create(course=self.course, title="Recognize — Dancing Backwards", order_index=1)
+        self.m2 = Module.objects.create(course=self.course, title="Shape", order_index=2)
+        Enrollment.objects.create(course_run=self.run, user=self.learner)
+        self.api = APIClient()
+        self.base = f"/api/earthlab/lesson-group/courses/craft/runs/{self.run.id}"
+
+    def _import(self, **kw):
+        import tempfile
+        from django.core.management import call_command
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(self.LESSONS_MD)
+        call_command("import_module_lessons", "lesson-group", "craft", f.name,
+                     module="recognize", user="l-steward", verbosity=0, **kw)
+
+    def test_import_creates_ordered_published_lessons_and_is_idempotent(self):
+        self._import()
+        self._import()
+        lessons = list(Lesson.objects.filter(module=self.m1).order_by("module_order"))
+        self.assertEqual([l.title for l in lessons], ["The vision", "Four Seeds"])
+        self.assertEqual([l.module_order for l in lessons], [1, 2])
+        self.assertEqual(lessons[0].estimated_duration, 15)
+        self.assertEqual(lessons[0].status, "published")
+        self.assertEqual(lessons[0].tiptap_json["type"], "doc")
+        self.assertEqual(Lesson.objects.filter(module=self.m1).count(), 2)
+
+    def test_learner_sees_lessons_in_each_week_and_only_published(self):
+        self._import()
+        Lesson.objects.filter(title="Four Seeds").update(status="draft")
+        self.api.force_authenticate(self.learner)
+        weeks = self.api.get(f"{self.base}/learn").json()["modules"]
+        self.assertEqual([l["title"] for l in weeks[0]["lessons"]], ["The vision"])
+        self.assertEqual(weeks[1]["lessons"], [])
+
+    def test_reader_returns_content_with_navigation_and_progress_roundtrips(self):
+        self._import()
+        self.api.force_authenticate(self.learner)
+        first = Lesson.objects.get(title="The vision")
+        data = self.api.get(f"{self.base}/lessons/{first.slug}").json()
+        self.assertEqual(data["module"]["title"], "Recognize — Dancing Backwards")
+        self.assertIsNone(data["previous"])
+        self.assertEqual(data["next"]["title"], "Four Seeds")
+        r = self.api.post(f"{self.base}/lessons/{first.slug}/progress", {"status": "completed"}, format="json")
+        self.assertEqual(r.json()["status"], "completed")
+        weeks = self.api.get(f"{self.base}/learn").json()["modules"]
+        self.assertEqual(weeks[0]["lessons"][0]["status"], "completed")
+        bad = self.api.post(f"{self.base}/lessons/{first.slug}/progress", {"status": "x"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+
+    def test_reader_is_a_404_for_a_draft_lesson_and_for_a_non_learner(self):
+        self._import()
+        first = Lesson.objects.get(title="The vision")
+        self.api.force_authenticate(self.learner)
+        Lesson.objects.filter(pk=first.pk).update(status="draft")
+        self.assertEqual(self.api.get(f"{self.base}/lessons/{first.slug}").status_code, 404)
+        Lesson.objects.filter(pk=first.pk).update(status="published")
+        self.api.force_authenticate(self.steward)  # not enrolled
+        self.assertEqual(self.api.get(f"{self.base}/lessons/{first.slug}").status_code, 404)
+
+    def test_authoring_api_links_a_lesson_to_a_module_of_the_same_group_only(self):
+        self.api.force_authenticate(self.steward)
+        url = "/api/earthlab/lesson-group/lessons"
+        r = self.api.post(url, {"title": "Placed", "module_id": str(self.m1.id)}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual((r.json()["module_id"], r.json()["module_order"]), (str(self.m1.id), 1))
+        r2 = self.api.post(url, {"title": "Second", "module_id": str(self.m1.id)}, format="json")
+        self.assertEqual(r2.json()["module_order"], 2)
+        # a module of some other group's course is refused
+        other = GroupService.create_group(
+            title="Other", group_type=GroupType.COMMUNITY, created_by=self.steward, slug="other-group")
+        oc = Course.objects.create(
+            title="Elsewhere", slug="elsewhere", sponsor_content_type=ContentType.objects.get_for_model(Group),
+            sponsor_object_id=other.id)
+        om = Module.objects.create(course=oc, title="Foreign", order_index=1)
+        bad = self.api.post(url, {"title": "Nope", "module_id": str(om.id)}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        # unlink via PATCH
+        slug = r.json()["slug"]
+        un = self.api.patch(f"{url}/{slug}", {"module_id": None}, format="json")
+        self.assertEqual((un.json()["module_id"], un.json()["module_order"]), (None, 0))

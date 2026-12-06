@@ -40,6 +40,20 @@ class Lesson(BaseContent):
         default="",
     )
 
+    # Every lesson belongs to a module (CTO, 2026-12-05: Course -> Module -> Lesson).
+    # Nullable only until existing lessons are placed; then it becomes required.
+    module = models.ForeignKey(
+        "earthlab.Module",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="lessons",
+    )
+    module_order = models.PositiveIntegerField(
+        default=0,
+        help_text="Position of this lesson within its module (1-based; 0 = unplaced)",
+    )
+
     class Meta(BaseContent.Meta):
         constraints = BaseContent.Meta.constraints + []
         indexes = BaseContent.Meta.indexes + [

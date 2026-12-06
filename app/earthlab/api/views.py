@@ -71,9 +71,31 @@ def _serialize_lesson(l):
         'difficulty_level': l.difficulty_level,
         'estimated_duration': l.estimated_duration,
         'tiptap_json': l.tiptap_json,
+        'module_id': str(l.module_id) if l.module_id else None,
+        'module_order': l.module_order,
         'created_at': l.created_at,
         'updated_at': l.updated_at,
     }
+
+
+def _resolve_module(group, module_id):
+    """(module, error) for a lesson's module link: it must belong to a live course of this group."""
+    if module_id in (None, ''):
+        return None, None
+    ct = ContentType.objects.get_for_model(Group)
+    module = Module.objects.filter(
+        id=module_id, deleted_at__isnull=True,
+        course__sponsor_content_type=ct, course__sponsor_object_id=group.id,
+        course__deleted_at__isnull=True,
+    ).first()
+    if module is None:
+        return None, 'module_id is not a module of a course in this group'
+    return module, None
+
+
+def _next_module_order(module):
+    last = Lesson.objects.filter(module=module, deleted_at__isnull=True).aggregate(m=models.Max('module_order'))['m']
+    return (last or 0) + 1
 
 
 # ============================================================================
@@ -377,6 +399,9 @@ def list_or_create_lessons(request, group_slug):
         return Response([_serialize_lesson(l) for l in lessons])
 
     # POST — create
+    module, err = _resolve_module(group, request.data.get('module_id'))
+    if err:
+        return Response({'error': err}, status=400)
     with transaction.atomic():
         lesson = Lesson(
             title=request.data.get('title', ''),
@@ -388,6 +413,8 @@ def list_or_create_lessons(request, group_slug):
             tiptap_json=request.data.get('tiptap_json'),
             author=request.user,
             submitted_by=request.user,
+            module=module,
+            module_order=(request.data.get('module_order') or (_next_module_order(module) if module else 0)),
         )
         lesson.set_sponsor(group)
         lesson.save()
@@ -427,10 +454,23 @@ def lesson_detail(request, group_slug, lesson_slug):
             'title', 'summary', 'body', 'status', 'difficulty_level',
             'estimated_duration', 'tiptap_json',
         ]
+        if 'module_id' in request.data:
+            module, err = _resolve_module(group, request.data.get('module_id'))
+            if err:
+                return Response({'error': err}, status=400)
         with transaction.atomic():
             for field in allowed:
                 if field in request.data:
                     setattr(lesson, field, request.data[field])
+            if 'module_id' in request.data:
+                moved = (lesson.module_id != (module.id if module else None))
+                lesson.module = module
+                if module is None:
+                    lesson.module_order = 0
+                elif 'module_order' not in request.data and (moved or not lesson.module_order):
+                    lesson.module_order = _next_module_order(module)
+            if 'module_order' in request.data:
+                lesson.module_order = request.data['module_order'] or 0
             lesson.save()
         return Response(_serialize_lesson(lesson))
 

@@ -12,8 +12,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from earthlab.choices import CourseStatus, EnrollmentStatus, ProgressStatus
-from earthlab.models import Course, CourseRun, Enrollment, Module, ModuleProgress
+from earthlab.choices import CourseStatus, EnrollmentStatus, LessonStatus, ProgressStatus
+from earthlab.models import Course, CourseRun, Enrollment, Lesson, LessonProgress, Module, ModuleProgress
 from groups.models import Group
 
 LEARNER_STATUSES = [EnrollmentStatus.ENROLLED, EnrollmentStatus.COMPLETED]
@@ -79,7 +79,34 @@ def my_enrollments(request):
     return Response(out)
 
 
-def _serialize_learner_module(m, progress):
+def _lesson_progress_map(enrollment):
+    ct = ContentType.objects.get_for_model(Lesson)
+    return {
+        lp.lesson_object_id: lp
+        for lp in LessonProgress.objects.filter(enrollment=enrollment, lesson_content_type=ct)
+    }
+
+
+def _course_lessons(course):
+    """Published, live lessons placed in this course's modules, in course order (module, then lesson order)."""
+    modules = list(Module.objects.filter(course=course, deleted_at__isnull=True).order_by('order_index', 'created_at'))
+    rank = {m.id: i for i, m in enumerate(modules)}
+    lessons = Lesson.objects.filter(
+        module__in=modules, status=LessonStatus.PUBLISHED, deleted_at__isnull=True,
+    ).select_related('module')
+    ordered = sorted(lessons, key=lambda l: (rank[l.module_id], l.module_order, l.title))
+    return modules, ordered
+
+
+def _serialize_learner_lesson_row(l, lp):
+    return {
+        'id': str(l.id), 'slug': l.slug, 'title': l.title, 'summary': l.summary,
+        'estimated_duration': l.estimated_duration,
+        'status': lp.status if lp else ProgressStatus.NOT_STARTED,
+    }
+
+
+def _serialize_learner_module(m, progress, lessons=()):
     return {
         'id': str(m.id),
         'title': m.title,
@@ -93,6 +120,7 @@ def _serialize_learner_module(m, progress):
         'status': progress.status if progress else ProgressStatus.NOT_STARTED,
         'started_at': progress.started_at if progress else None,
         'completed_at': progress.completed_at if progress else None,
+        'lessons': list(lessons),
     }
 
 
@@ -101,9 +129,13 @@ def _serialize_learner_module(m, progress):
 def run_learn(request, group_slug, course_slug, run_id):
     """GET /api/earthlab/{group}/courses/{course}/runs/{run}/learn — the learner's run page."""
     group, course, run, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
-    modules = list(Module.objects.filter(course=course, deleted_at__isnull=True).order_by('order_index'))
+    modules, lessons = _course_lessons(course)
     progress = {p.module_id: p for p in ModuleProgress.objects.filter(enrollment=enrollment)}
-    items = [_serialize_learner_module(m, progress.get(m.id)) for m in modules]
+    lesson_progress = _lesson_progress_map(enrollment)
+    by_module = {}
+    for l in lessons:
+        by_module.setdefault(l.module_id, []).append(_serialize_learner_lesson_row(l, lesson_progress.get(l.id)))
+    items = [_serialize_learner_module(m, progress.get(m.id), by_module.get(m.id, ())) for m in modules]
     done = sum(1 for i in items if i['status'] == ProgressStatus.COMPLETED)
     next_module = next((i for i in items if i['status'] != ProgressStatus.COMPLETED), None)
     return Response({
@@ -149,3 +181,54 @@ def set_module_progress(request, group_slug, course_slug, run_id, module_id):
         'started_at': progress.started_at, 'completed_at': progress.completed_at,
         'modules_total': total, 'modules_completed': done,
     })
+
+
+def _course_lesson_or_404(course, lesson_slug):
+    _, ordered = _course_lessons(course)
+    for i, l in enumerate(ordered):
+        if l.slug == lesson_slug:
+            return l, ordered, i
+    from django.http import Http404
+    raise Http404
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def run_lesson(request, group_slug, course_slug, run_id, lesson_slug):
+    """GET …/runs/{run}/lessons/{lesson_slug} — one lesson's content for an enrolled learner."""
+    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
+    lesson, ordered, i = _course_lesson_or_404(course, lesson_slug)
+    lp = _lesson_progress_map(enrollment).get(lesson.id)
+    nav = lambda l: {'slug': l.slug, 'title': l.title} if l else None
+    return Response({
+        'id': str(lesson.id), 'slug': lesson.slug, 'title': lesson.title, 'summary': lesson.summary,
+        'body': lesson.body, 'tiptap_json': lesson.tiptap_json,
+        'estimated_duration': lesson.estimated_duration,
+        'module': {'id': str(lesson.module_id), 'title': lesson.module.title},
+        'status': lp.status if lp else ProgressStatus.NOT_STARTED,
+        'previous': nav(ordered[i - 1]) if i > 0 else None,
+        'next': nav(ordered[i + 1]) if i + 1 < len(ordered) else None,
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def set_lesson_progress(request, group_slug, course_slug, run_id, lesson_slug):
+    """POST …/runs/{run}/lessons/{lesson_slug}/progress  body {"status": "in_progress"|"completed"|"not_started"}"""
+    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
+    lesson, _, _ = _course_lesson_or_404(course, lesson_slug)
+    status = request.data.get('status')
+    if status not in {ProgressStatus.NOT_STARTED, ProgressStatus.IN_PROGRESS, ProgressStatus.COMPLETED}:
+        return Response({'error': 'status must be not_started, in_progress or completed'}, status=400)
+    now = timezone.now()
+    ct = ContentType.objects.get_for_model(Lesson)
+    lp, _ = LessonProgress.objects.get_or_create(
+        enrollment=enrollment, lesson_content_type=ct, lesson_object_id=lesson.id)
+    lp.status = status
+    if status == ProgressStatus.NOT_STARTED:
+        lp.started_at = lp.completed_at = None
+    else:
+        lp.started_at = lp.started_at or now
+        lp.completed_at = now if status == ProgressStatus.COMPLETED else None
+    lp.save()
+    return Response({'lesson_slug': lesson.slug, 'status': lp.status, 'completed_at': lp.completed_at})

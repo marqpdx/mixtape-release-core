@@ -10,6 +10,10 @@ urlpatterns = [
     path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/learn', participant_views.run_learn),
     path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/modules/<uuid:module_id>/progress',
          participant_views.set_module_progress),
+    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/lessons/<slug:lesson_slug>',
+         participant_views.run_lesson),
+    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/lessons/<slug:lesson_slug>/progress',
+         participant_views.set_lesson_progress),
     # Steward: who is in a run
     path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/enrollments',
          steward_views.run_enrollments),
