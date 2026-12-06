@@ -13,19 +13,21 @@ class CourseItemInline(admin.TabularInline):
 
 @admin.register(Course)
 class CourseAdmin(admin.ModelAdmin):
-    list_display = ("title", "status", "delivery_type", "difficulty_level", "flow_mode", "updated_at")
+    list_display = ("title", "slug", "status", "delivery_type", "difficulty_level", "flow_mode", "updated_at")
     list_filter = ("status", "delivery_type", "difficulty_level")
-    search_fields = ("title", "summary")
-    readonly_fields = ("id", "created_at", "updated_at")
+    search_fields = ("title", "slug", "summary")
+    # slug is editable=False on BaseContent (it is managed by the slug lifecycle), and the admin
+    # only shows a non-editable field when it is listed here.
+    readonly_fields = ("id", "slug", "created_at", "updated_at")
     inlines = [CourseItemInline]
 
 
 @admin.register(Lesson)
 class LessonAdmin(admin.ModelAdmin):
-    list_display = ("title", "status", "difficulty_level", "estimated_duration", "updated_at")
+    list_display = ("title", "slug", "module", "module_order", "status", "difficulty_level", "estimated_duration", "updated_at")
     list_filter = ("status", "difficulty_level")
-    search_fields = ("title", "summary")
-    readonly_fields = ("id", "created_at", "updated_at")
+    search_fields = ("title", "slug", "summary")
+    readonly_fields = ("id", "slug", "created_at", "updated_at")
 
 
 @admin.register(CourseItem)

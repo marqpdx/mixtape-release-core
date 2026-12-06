@@ -251,3 +251,29 @@ class ModuleLessonTests(TestCase):
         slug = r.json()["slug"]
         un = self.api.patch(f"{url}/{slug}", {"module_id": None}, format="json")
         self.assertEqual((un.json()["module_id"], un.json()["module_order"]), (None, 0))
+
+
+class AdminSlugTests(TestCase):
+    """slug is editable=False on BaseContent; the admin shows it only through readonly_fields."""
+
+    def test_course_and_lesson_admin_show_the_slug(self):
+        User = get_user_model()
+        admin_user = User.objects.create_superuser(username="adm", email="adm@example.test", password="x")
+        group = GroupService.create_group(
+            title="Admin Group", group_type=GroupType.COMMUNITY, created_by=admin_user, slug="admin-group")
+        gct = ContentType.objects.get_for_model(Group)
+        course = Course.objects.create(
+            title="Craft of Knowledge", status=CourseStatus.PUBLISHED,
+            sponsor_content_type=gct, sponsor_object_id=group.id)
+        lesson = Lesson(title="Dancing backwards", author=admin_user, submitted_by=admin_user)
+        lesson.set_sponsor(group)
+        lesson.save()
+        self.assertEqual(course.slug, "craft-of-knowledge")
+        self.client.force_login(admin_user)
+        for model, obj in (("course", course), ("lesson", lesson)):
+            change = self.client.get(f"/admin/earthlab/{model}/{obj.pk}/change/")
+            self.assertEqual(change.status_code, 200)
+            self.assertContains(change, obj.slug)
+            self.assertContains(change, "field-slug")
+            listing = self.client.get(f"/admin/earthlab/{model}/")
+            self.assertContains(listing, obj.slug)
