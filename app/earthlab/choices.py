@@ -28,7 +28,7 @@ class DeliveryType(models.TextChoices):
     IN_PERSON = "in_person", "In Person"
 
 
-class CourseRunStatus(models.TextChoices):
+class CohortStatus(models.TextChoices):
     UPCOMING = "upcoming", "Upcoming"
     ACTIVE = "active", "Active"
     COMPLETED = "completed", "Completed"

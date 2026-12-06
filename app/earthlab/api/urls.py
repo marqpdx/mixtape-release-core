@@ -7,17 +7,17 @@ from . import views, participant_views, steward_views
 urlpatterns = [
     # Participant (the learner's side)
     path('me/enrollments', participant_views.my_enrollments),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/learn', participant_views.run_learn),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/modules/<uuid:module_id>/progress',
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/learn', participant_views.cohort_learn),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/modules/<uuid:module_id>/progress',
          participant_views.set_module_progress),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/lessons/<slug:lesson_slug>',
-         participant_views.run_lesson),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/lessons/<slug:lesson_slug>/progress',
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/lessons/<slug:lesson_slug>',
+         participant_views.cohort_lesson),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/lessons/<slug:lesson_slug>/progress',
          participant_views.set_lesson_progress),
-    # Steward: who is in a run
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/enrollments',
-         steward_views.run_enrollments),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/enrollments/<uuid:enrollment_id>',
+    # Steward: who is in a cohort
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/enrollments',
+         steward_views.cohort_enrollments),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/enrollments/<uuid:enrollment_id>',
          steward_views.drop_enrollment),
 
 
@@ -41,11 +41,11 @@ urlpatterns = [
     path('<slug:group_slug>/available-content', views.list_available_content),
 
     # Course Runs
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs', views.list_or_create_runs),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>', views.run_detail),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/enroll', views.enroll_in_run),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/progress', views.get_progress),
-    path('<slug:group_slug>/courses/<slug:course_slug>/runs/<uuid:run_id>/mark-complete', views.mark_lesson_complete),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts', views.list_or_create_cohorts),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>', views.cohort_detail),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/enroll', views.enroll_in_cohort),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/progress', views.get_progress),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/mark-complete', views.mark_lesson_complete),
 
     # Lessons
     path('<slug:group_slug>/lessons', views.list_or_create_lessons),

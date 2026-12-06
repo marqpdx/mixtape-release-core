@@ -4,7 +4,7 @@ from pathlib import Path
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from earthlab.models import Course, CourseRun
+from earthlab.models import Course, Cohort
 from earthlab.provisioning import GREEN, RED, YELLOW, build_plan, parse_scaffold
 from groups.models.dec_enums import GroupType
 from groups.services.groups import GroupService
@@ -58,7 +58,7 @@ class ProvisionDryRunTests(TestCase):
         plan = self._plan(HEADER + "\n## Description\n\nText.\n" + MODULE)
         self.assertEqual(plan.state, YELLOW)  # gathering has no model: honest yellow
         self.assertEqual(Course.objects.count(), 0)
-        self.assertEqual(CourseRun.objects.count(), 0)
+        self.assertEqual(Cohort.objects.count(), 0)
 
     def test_unresolved_group_is_red(self):
         plan = self._plan((HEADER + MODULE).replace("synthetic-group", "nope"))

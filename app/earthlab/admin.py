@@ -1,7 +1,7 @@
 # earthlab/admin.py
 
 from django.contrib import admin
-from .models import Course, Lesson, CourseItem, CourseRun, Enrollment, LessonProgress, ModuleProgress
+from .models import Course, Lesson, CourseItem, Cohort, Enrollment, LessonProgress, ModuleProgress
 
 
 class CourseItemInline(admin.TabularInline):
@@ -44,8 +44,8 @@ class EnrollmentInline(admin.TabularInline):
     readonly_fields = ("enrolled_at",)
 
 
-@admin.register(CourseRun)
-class CourseRunAdmin(admin.ModelAdmin):
+@admin.register(Cohort)
+class CohortAdmin(admin.ModelAdmin):
     list_display = ("course", "title", "status", "enrollment_policy", "start_date", "end_date")
     list_filter = ("status", "enrollment_policy")
     search_fields = ("title", "course__title")
@@ -55,7 +55,7 @@ class CourseRunAdmin(admin.ModelAdmin):
 
 @admin.register(Enrollment)
 class EnrollmentAdmin(admin.ModelAdmin):
-    list_display = ("user", "course_run", "status", "enrolled_at", "completed_at")
+    list_display = ("user", "cohort", "status", "enrolled_at", "completed_at")
     list_filter = ("status",)
-    search_fields = ("user__username", "course_run__course__title")
+    search_fields = ("user__username", "cohort__course__title")
     readonly_fields = ("id", "enrolled_at", "created_at", "updated_at")

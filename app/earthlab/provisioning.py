@@ -34,8 +34,8 @@ GREEN, YELLOW, RED = "green", "yellow", "red"
 
 # The vocabulary is read from the Contour Shapes and the envelope schema (earthlab/binding.py),
 # not written here. What stays in Python is the mechanism (parse, validate, plan) and the
-# run-level blocks that have no Shape yet: cohort, gathering and delivery wait for the
-# education.course_run Shape.
+# cohort-level blocks that have no Shape yet: cohort, gathering and delivery wait for the
+# education.cohort Shape.
 _COURSE = shape("course")
 _MODULE = shape("module")
 _ENVELOPE = envelope_schema()
@@ -43,7 +43,7 @@ _ENVELOPE = envelope_schema()
 ENVELOPE_KEYS = set(_ENVELOPE["properties"])
 ENVELOPE_REQ = tuple(_ENVELOPE["required"])          # shape, sponsor, steward, status
 ENVELOPE_OPT = ("template",)
-RUN_KEYS = ("delivery", "cohort", "gathering")        # run-level; no Shape yet
+RUN_KEYS = ("delivery", "cohort", "gathering")        # cohort-level; no Shape yet
 COURSE_FIELDS = set(_COURSE["field_definitions"])
 COURSE_REQ = tuple(_COURSE["required_fields"])        # title
 COURSE_READY = tuple(_COURSE["ready_fields"])
@@ -281,7 +281,7 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
     elif h.get("steward"):
         findings.append(Finding(RED, "steward", "only 'submitter' is supported"))
 
-    # Ready fields and run-level blocks: yellow unless ticked ignored. A ready field the record
+    # Ready fields and cohort-level blocks: yellow unless ticked ignored. A ready field the record
     # has no column for yet cannot be filled, so it is reported once as information, not as work.
     pending = _pending("course")
     for key in ENVELOPE_OPT + RUN_KEYS + COURSE_READY:
@@ -297,7 +297,7 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
             findings.append(Finding(YELLOW, "course", f"'{key}' has no column yet; kept in the scaffold, not applied"))
     if h.get("delivery"):
         findings.append(Finding(YELLOW, "delivery",
-                                f"'{h.get('delivery')}' is how a run goes; the course run has no Shape yet, so it is kept, not applied"))
+                                f"'{h.get('delivery')}' is how a cohort goes; the cohort has no Shape yet, so it is kept, not applied"))
 
     # Existing course?
     title = h.get("title") or ""
@@ -315,19 +315,19 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
         else:
             creates.append(f"Course '{title}' (slug {slug}), draft, sponsor group:{group.slug}")
 
-    # Cohort -> CourseRun.
+    # Scaffold cohort: block -> earthlab.Cohort.
     cohort = h.get("cohort") or {}
     for key in [k for k in cohort if k not in COHORT_KEYS]:
         scaffold.extras.setdefault("cohort", {})[key] = cohort[key]
         findings.append(Finding(YELLOW, "cohort", f"unknown key '{key}' kept in extras"))
     if cohort:
-        creates.append(f"CourseRun: max_enrollment={cohort.get('capacity')}, upcoming, dates unset (not applied yet: the course run has no Shape)")
+        creates.append(f"Cohort: max_enrollment={cohort.get('capacity')}, upcoming, dates unset (not applied yet: the cohort has no Shape yet)")
         if cohort.get("fee"):
             findings.append(Finding(RED, "cohort", "fee > 0: no payment tooling; refuse"))
         else:
-            findings.append(Finding(GREEN, "cohort", "fee 0: CourseRun has no fee field; recorded only as free"))
+            findings.append(Finding(GREEN, "cohort", "fee 0: Cohort has no fee field; recorded only as free"))
         if _empty(cohort.get("start")):
-            unset.append("CourseRun.start_date")
+            unset.append("Cohort.start_date")
 
     # Gathering: no EarthLab event model.
     gathering = h.get("gathering") or {}
@@ -489,7 +489,7 @@ def apply_plan(plan: Plan, *, user) -> dict[str, Any]:
 
     Refuses a red plan and a course that already exists (delete the old one first to reimport).
     A module's `id`, when it is a free UUID, becomes the module's id, so identity survives a
-    delete-and-reimport. Not applied, and reported: lessons, cohort/gathering/delivery (run-level,
+    delete-and-reimport. Not applied, and reported: lessons, cohort/gathering/delivery (cohort-level,
     no Shape yet), fields with no column yet, extras."""
     import uuid
     from decimal import Decimal, InvalidOperation

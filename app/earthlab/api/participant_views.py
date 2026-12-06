@@ -2,7 +2,7 @@
 #
 # The learner's side of EarthLab (course participant experience, Slice 1).
 # Authoring stays in views.py. Every endpoint here requires the caller to be
-# enrolled in the run (enrolled or completed; a completed enrolment is an
+# enrolled in the cohort (enrolled or completed; a completed enrolment is an
 # alumnus and keeps reading), and never returns an unpublished course.
 
 from django.contrib.contenttypes.models import ContentType
@@ -13,7 +13,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from earthlab.choices import CourseStatus, EnrollmentStatus, LessonStatus, ProgressStatus
-from earthlab.models import Course, CourseRun, Enrollment, Lesson, LessonProgress, Module, ModuleProgress
+from earthlab.models import Course, Cohort, Enrollment, Lesson, LessonProgress, Module, ModuleProgress
 from groups.models import Group
 
 LEARNER_STATUSES = [EnrollmentStatus.ENROLLED, EnrollmentStatus.COMPLETED]
@@ -28,8 +28,8 @@ def _module_counts(enrollment, course):
     return total, done
 
 
-def _learner_enrollment(user, group_slug, course_slug, run_id):
-    """The caller's live enrolment in this run, or a 404 (never a hint that the course exists)."""
+def _learner_enrollment(user, group_slug, course_slug, cohort_id):
+    """The caller's live enrolment in this cohort, or a 404 (never a hint that the course exists)."""
     group = get_object_or_404(Group, slug=group_slug)
     ct = ContentType.objects.get_for_model(Group)
     course = get_object_or_404(
@@ -37,12 +37,12 @@ def _learner_enrollment(user, group_slug, course_slug, run_id):
         sponsor_content_type=ct, sponsor_object_id=group.id,
         deleted_at__isnull=True,
     )
-    run = get_object_or_404(CourseRun, id=run_id, course=course, deleted_at__isnull=True)
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
     enrollment = get_object_or_404(
-        Enrollment, course_run=run, user=user, status__in=LEARNER_STATUSES,
+        Enrollment, cohort=cohort, user=user, status__in=LEARNER_STATUSES,
         deleted_at__isnull=True,
     )
-    return group, course, run, enrollment
+    return group, course, cohort, enrollment
 
 
 @api_view(['GET'])
@@ -53,14 +53,14 @@ def my_enrollments(request):
     enrollments = (
         Enrollment.objects
         .filter(user=request.user, status__in=LEARNER_STATUSES, deleted_at__isnull=True,
-                course_run__deleted_at__isnull=True, course_run__course__deleted_at__isnull=True,
-                course_run__course__status=CourseStatus.PUBLISHED)
-        .select_related('course_run', 'course_run__course')
+                cohort__deleted_at__isnull=True, cohort__course__deleted_at__isnull=True,
+                cohort__course__status=CourseStatus.PUBLISHED)
+        .select_related('cohort', 'cohort__course')
         .order_by('-enrolled_at')
     )
     out = []
     for e in enrollments:
-        run, course = e.course_run, e.course_run.course
+        cohort, course = e.cohort, e.cohort.course
         group = None
         if course.sponsor_content_type_id == group_ct.id:
             group = Group.objects.filter(id=course.sponsor_object_id).only('slug', 'title').first()
@@ -71,8 +71,8 @@ def my_enrollments(request):
             'group': {'slug': group.slug, 'title': group.title} if group else None,
             'course': {'id': str(course.id), 'title': course.title, 'slug': course.slug,
                        'summary': course.summary},
-            'run': {'id': str(run.id), 'title': run.title, 'status': run.status,
-                    'start_date': run.start_date, 'end_date': run.end_date},
+            'cohort': {'id': str(cohort.id), 'title': cohort.title, 'status': cohort.status,
+                    'start_date': cohort.start_date, 'end_date': cohort.end_date},
             'modules_total': total,
             'modules_completed': done,
         })
@@ -126,9 +126,9 @@ def _serialize_learner_module(m, progress, lessons=()):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
-def run_learn(request, group_slug, course_slug, run_id):
-    """GET /api/earthlab/{group}/courses/{course}/runs/{run}/learn — the learner's run page."""
-    group, course, run, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
+def cohort_learn(request, group_slug, course_slug, cohort_id):
+    """GET /api/earthlab/{group}/courses/{course}/cohorts/{cohort}/learn — the learner's cohort page."""
+    group, course, cohort, enrollment = _learner_enrollment(request.user, group_slug, course_slug, cohort_id)
     modules, lessons = _course_lessons(course)
     progress = {p.module_id: p for p in ModuleProgress.objects.filter(enrollment=enrollment)}
     lesson_progress = _lesson_progress_map(enrollment)
@@ -144,8 +144,8 @@ def run_learn(request, group_slug, course_slug, run_id):
                    'summary': course.summary, 'body': course.body,
                    'learning_objectives': course.learning_objectives,
                    'estimated_duration': course.estimated_duration},
-        'run': {'id': str(run.id), 'title': run.title, 'status': run.status,
-                'start_date': run.start_date, 'end_date': run.end_date},
+        'cohort': {'id': str(cohort.id), 'title': cohort.title, 'status': cohort.status,
+                'start_date': cohort.start_date, 'end_date': cohort.end_date},
         'enrollment': {'id': str(enrollment.id), 'status': enrollment.status},
         'modules': items,
         'modules_total': len(items),
@@ -156,9 +156,9 @@ def run_learn(request, group_slug, course_slug, run_id):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
-def set_module_progress(request, group_slug, course_slug, run_id, module_id):
-    """POST …/runs/{run}/modules/{module}/progress  body {"status": "in_progress"|"completed"|"not_started"}"""
-    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
+def set_module_progress(request, group_slug, course_slug, cohort_id, module_id):
+    """POST …/cohorts/{cohort}/modules/{module}/progress  body {"status": "in_progress"|"completed"|"not_started"}"""
+    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, cohort_id)
     module = get_object_or_404(Module, id=module_id, course=course, deleted_at__isnull=True)
     status = request.data.get('status')
     if status not in {ProgressStatus.NOT_STARTED, ProgressStatus.IN_PROGRESS, ProgressStatus.COMPLETED}:
@@ -194,9 +194,9 @@ def _course_lesson_or_404(course, lesson_slug):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
-def run_lesson(request, group_slug, course_slug, run_id, lesson_slug):
-    """GET …/runs/{run}/lessons/{lesson_slug} — one lesson's content for an enrolled learner."""
-    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
+def cohort_lesson(request, group_slug, course_slug, cohort_id, lesson_slug):
+    """GET …/cohorts/{cohort}/lessons/{lesson_slug} — one lesson's content for an enrolled learner."""
+    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, cohort_id)
     lesson, ordered, i = _course_lesson_or_404(course, lesson_slug)
     lp = _lesson_progress_map(enrollment).get(lesson.id)
     nav = lambda l: {'slug': l.slug, 'title': l.title} if l else None
@@ -213,9 +213,9 @@ def run_lesson(request, group_slug, course_slug, run_id, lesson_slug):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
-def set_lesson_progress(request, group_slug, course_slug, run_id, lesson_slug):
-    """POST …/runs/{run}/lessons/{lesson_slug}/progress  body {"status": "in_progress"|"completed"|"not_started"}"""
-    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, run_id)
+def set_lesson_progress(request, group_slug, course_slug, cohort_id, lesson_slug):
+    """POST …/cohorts/{cohort}/lessons/{lesson_slug}/progress  body {"status": "in_progress"|"completed"|"not_started"}"""
+    _, course, _, enrollment = _learner_enrollment(request.user, group_slug, course_slug, cohort_id)
     lesson, _, _ = _course_lesson_or_404(course, lesson_slug)
     status = request.data.get('status')
     if status not in {ProgressStatus.NOT_STARTED, ProgressStatus.IN_PROGRESS, ProgressStatus.COMPLETED}:

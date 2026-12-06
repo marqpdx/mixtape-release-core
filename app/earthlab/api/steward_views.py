@@ -1,8 +1,8 @@
 # earthlab/api/steward_views.py
 #
-# A steward's control over who is in a run (course participant experience).
+# A steward's control over who is in a cohort (course participant experience).
 # Listing, adding and dropping enrolments for other members. Self-enrolment
-# stays in views.enroll_in_run. Group admins, stewards and staff only; the
+# stays in views.enroll_in_cohort. Group admins, stewards and staff only; the
 # person enrolled must already be a member of the course's group.
 
 from django.contrib.auth import get_user_model
@@ -14,15 +14,15 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from earthlab.choices import EnrollmentStatus, ProgressStatus
-from earthlab.models import Course, CourseRun, Enrollment, Module, ModuleProgress
+from earthlab.models import Course, Cohort, Enrollment, Module, ModuleProgress
 from groups.models import Group
 from groups.services.groups import GroupService
 
 User = get_user_model()
 
 
-def _steward_context(request, group_slug, course_slug, run_id):
-    """(group, course, run) for a steward, or a Response (403/404) to return."""
+def _steward_context(request, group_slug, course_slug, cohort_id):
+    """(group, course, cohort) for a steward, or a Response (403/404) to return."""
     group = get_object_or_404(Group, slug=group_slug)
     if not request.user.is_staff:
         membership = GroupService.get_user_membership(group, request.user)
@@ -33,8 +33,8 @@ def _steward_context(request, group_slug, course_slug, run_id):
         Course, slug=course_slug, sponsor_content_type=ct, sponsor_object_id=group.id,
         deleted_at__isnull=True,
     )
-    run = get_object_or_404(CourseRun, id=run_id, course=course, deleted_at__isnull=True)
-    return group, course, run
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
+    return group, course, cohort
 
 
 def _serialize_enrollment(e, total_modules):
@@ -54,19 +54,19 @@ def _serialize_enrollment(e, total_modules):
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
-def run_enrollments(request, group_slug, course_slug, run_id):
+def cohort_enrollments(request, group_slug, course_slug, cohort_id):
     """
-    GET  /api/earthlab/{group}/courses/{course}/runs/{run}/enrollments
-    POST /api/earthlab/{group}/courses/{course}/runs/{run}/enrollments   {"username": "..."}
+    GET  /api/earthlab/{group}/courses/{course}/cohorts/{cohort}/enrollments
+    POST /api/earthlab/{group}/courses/{course}/cohorts/{cohort}/enrollments   {"username": "..."}
     """
-    ctx = _steward_context(request, group_slug, course_slug, run_id)
+    ctx = _steward_context(request, group_slug, course_slug, cohort_id)
     if isinstance(ctx, Response):
         return ctx
-    group, course, run = ctx
+    group, course, cohort = ctx
     total = Module.objects.filter(course=course, deleted_at__isnull=True).count()
 
     if request.method == 'GET':
-        rows = (Enrollment.objects.filter(course_run=run, deleted_at__isnull=True)
+        rows = (Enrollment.objects.filter(cohort=cohort, deleted_at__isnull=True)
                 .select_related('user').order_by('enrolled_at'))
         return Response([_serialize_enrollment(e, total) for e in rows])
 
@@ -81,7 +81,7 @@ def run_enrollments(request, group_slug, course_slug, run_id):
 
     with transaction.atomic():
         enrollment, created = Enrollment.objects.get_or_create(
-            course_run=run, user=user, defaults={'status': EnrollmentStatus.ENROLLED},
+            cohort=cohort, user=user, defaults={'status': EnrollmentStatus.ENROLLED},
         )
         if not created and enrollment.status == EnrollmentStatus.DROPPED:
             enrollment.status = EnrollmentStatus.ENROLLED
@@ -92,13 +92,13 @@ def run_enrollments(request, group_slug, course_slug, run_id):
 
 @api_view(['DELETE'])
 @permission_classes([IsAuthenticated])
-def drop_enrollment(request, group_slug, course_slug, run_id, enrollment_id):
-    """DELETE …/runs/{run}/enrollments/{enrollment} — marks the enrolment dropped (progress is kept)."""
-    ctx = _steward_context(request, group_slug, course_slug, run_id)
+def drop_enrollment(request, group_slug, course_slug, cohort_id, enrollment_id):
+    """DELETE …/cohorts/{cohort}/enrollments/{enrollment} — marks the enrolment dropped (progress is kept)."""
+    ctx = _steward_context(request, group_slug, course_slug, cohort_id)
     if isinstance(ctx, Response):
         return ctx
-    _, course, run = ctx
-    enrollment = get_object_or_404(Enrollment, id=enrollment_id, course_run=run, deleted_at__isnull=True)
+    _, course, cohort = ctx
+    enrollment = get_object_or_404(Enrollment, id=enrollment_id, cohort=cohort, deleted_at__isnull=True)
     enrollment.status = EnrollmentStatus.DROPPED
     enrollment.save(update_fields=['status'])
     total = Module.objects.filter(course=course, deleted_at__isnull=True).count()

@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
 
-from earthlab.choices import CourseRunStatus, CourseStatus, EnrollmentPolicy
+from earthlab.choices import CohortStatus, CourseStatus, EnrollmentPolicy
 from earthlab.models import Course
 from groups.models import Group, GroupMembership
 from threadworks.models import Discussion, Forum
@@ -101,7 +101,7 @@ def build_recruiter_ai_literacy_plan(
     discussion_count = Discussion.objects.filter(forum=forum).count() if forum else 0
     discussions = list(Discussion.objects.filter(forum=forum).order_by("created_at")) if forum else []
     lesson_count = course.items.count() if course else 0
-    run = course.runs.order_by("-created_at").first() if course else None
+    cohort = course.cohorts.order_by("-created_at").first() if course else None
 
     steps = (
         InstallPlanStep(
@@ -131,14 +131,14 @@ def build_recruiter_ai_literacy_plan(
         InstallPlanStep(
             step_id="course",
             verb_id="earthlab.course.create_or_update",
-            summary="Ensure the Recruiter AI Literacy EarthLab course, lessons, sequence, and course run exist.",
-            current_state=_course_state(course, lesson_count, run),
-            intended_state="six-lesson self-paced pilot course with invite-only run",
+            summary="Ensure the Recruiter AI Literacy EarthLab course, lessons, sequence, and cohort exist.",
+            current_state=_course_state(course, lesson_count, cohort),
+            intended_state="six-lesson self-paced pilot course with invite-only cohort",
             metadata={
                 "course_slug": "recruiter-ai-literacy",
                 "lesson_count": lesson_count,
                 "target_status": CourseStatus.PUBLISHED,
-                "target_run_status": CourseRunStatus.ACTIVE,
+                "target_cohort_status": CohortStatus.ACTIVE,
                 "target_enrollment_policy": EnrollmentPolicy.INVITE,
             },
         ),
@@ -240,13 +240,13 @@ def _admin_state(admin, membership: GroupMembership | None) -> str:
     )
 
 
-def _course_state(course: Course | None, lesson_count: int, run) -> str:
+def _course_state(course: Course | None, lesson_count: int, cohort) -> str:
     if not course:
         return "missing"
-    run_state = "no run"
-    if run:
-        run_state = f"run={run.status}; enrollment={run.enrollment_policy}"
-    return f"exists; status={course.status}; lessons={lesson_count}; {run_state}"
+    cohort_state = "no cohort"
+    if cohort:
+        cohort_state = f"cohort={cohort.status}; enrollment={cohort.enrollment_policy}"
+    return f"exists; status={course.status}; lessons={lesson_count}; {cohort_state}"
 
 
 def _admin_membership(group: Group, admin) -> GroupMembership | None:

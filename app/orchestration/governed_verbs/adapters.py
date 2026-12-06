@@ -9,14 +9,14 @@ from django.core.management.base import CommandError
 from django.db import transaction
 
 from earthlab.choices import (
-    CourseRunStatus,
+    CohortStatus,
     CourseStatus,
     DeliveryType,
     DifficultyLevel,
     EnrollmentPolicy,
     LessonStatus,
 )
-from earthlab.models import Course, CourseItem, CourseRun, Lesson
+from earthlab.models import Course, CourseItem, Cohort, Lesson
 from groups.models import Group, GroupMembership
 from groups.models.dec_enums import AdmissionPolicy, GroupType, GroupVisibility
 from groups.services.groups import GroupService
@@ -450,11 +450,11 @@ def create_or_update_recruiter_ai_literacy_course(
         item.section_title = "Recruiter AI Literacy Pilot"
         item.save(update_fields=["position", "section_title", "updated_at"])
 
-    CourseRun.objects.update_or_create(
+    Cohort.objects.update_or_create(
         course=course,
         title="Recruiter AI Literacy Pilot",
         defaults={
-            "status": CourseRunStatus.ACTIVE,
+            "status": CohortStatus.ACTIVE,
             "enrollment_policy": EnrollmentPolicy.INVITE,
             "max_enrollment": None,
         },

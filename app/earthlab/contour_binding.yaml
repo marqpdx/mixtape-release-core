@@ -32,7 +32,7 @@ course:
     course_code: no column yet
     audience: no column yet
     expectations: no column yet (participation commitments)
-    schedule: no column yet; free text, belongs with the course run's gatherings
+    schedule: no column yet; free text, belongs with the cohort's gatherings
     instructor: Course has author and author_name; mapping to a person is undecided
     span: no column yet ({amount, unit}); the scaffold header's span_weeks was never stored
     estimated_effort_hours_per_week: no column yet; derivable from the modules

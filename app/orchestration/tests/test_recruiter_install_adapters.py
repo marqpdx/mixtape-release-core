@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase
 
-from earthlab.choices import CourseRunStatus, CourseStatus, EnrollmentPolicy
+from earthlab.choices import CohortStatus, CourseStatus, EnrollmentPolicy
 from earthlab.models import Course
 from groups.models import Group, GroupMembership
 from groups.models.dec_enums import AdmissionPolicy, GroupVisibility
@@ -52,9 +52,9 @@ class RecruiterInstallAdapterTests(TestCase):
         )
         self.assertEqual(course.status, CourseStatus.PUBLISHED)
         self.assertEqual(course.items.count(), 6)
-        run = course.runs.get(title="Recruiter AI Literacy Pilot")
-        self.assertEqual(run.status, CourseRunStatus.ACTIVE)
-        self.assertEqual(run.enrollment_policy, EnrollmentPolicy.INVITE)
+        cohort = course.cohorts.get(title="Recruiter AI Literacy Pilot")
+        self.assertEqual(cohort.status, CohortStatus.ACTIVE)
+        self.assertEqual(cohort.enrollment_policy, EnrollmentPolicy.INVITE)
 
         forum = Forum.objects.get(
             sponsor_content_type=group_ct,

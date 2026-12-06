@@ -5,7 +5,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from earthlab.choices import CourseStatus, EnrollmentStatus
-from earthlab.models import Course, CourseRun, Enrollment, Lesson, Module
+from earthlab.models import Course, Cohort, Enrollment, Lesson, Module
 from groups.models import Group
 from groups.models.dec_enums import GroupType
 from groups.services.groups import GroupService
@@ -24,15 +24,15 @@ class ParticipantApiTests(TestCase):
         self.course = Course.objects.create(
             title="Craft of Knowledge", slug="craft", summary="Four weeks.",
             status=CourseStatus.PUBLISHED, sponsor_content_type=gct, sponsor_object_id=self.group.id)
-        self.run = CourseRun.objects.create(course=self.course, title="Cohort One")
+        self.cohort = Cohort.objects.create(course=self.course, title="Cohort One")
         self.m1 = Module.objects.create(
             course=self.course, title="Recognize", order_index=0, summary="See the matter.",
             expectations=["Likely able to mark nouns"], content_pointer="zz/secret-canon.md §5")
         self.m2 = Module.objects.create(course=self.course, title="Shape", order_index=1)
-        self.enrollment = Enrollment.objects.create(course_run=self.run, user=self.learner)
+        self.enrollment = Enrollment.objects.create(cohort=self.cohort, user=self.learner)
         self.client = APIClient()
         self.client.force_authenticate(self.learner)
-        self.base = f"/api/earthlab/participant-group/courses/craft/runs/{self.run.id}"
+        self.base = f"/api/earthlab/participant-group/courses/craft/cohorts/{self.cohort.id}"
 
     def test_my_enrollments_lists_only_the_callers_published_courses(self):
         r = self.client.get("/api/earthlab/me/enrollments")
@@ -50,7 +50,15 @@ class ParticipantApiTests(TestCase):
         self.assertEqual([m["title"] for m in data["modules"]], ["Recognize", "Shape"])
         self.assertNotIn("content_pointer", data["modules"][0])
         self.assertEqual(data["next_module_id"], str(self.m1.id))
-        self.assertEqual(data["run"]["title"], "Cohort One")
+        self.assertEqual(data["cohort"]["title"], "Cohort One")
+
+    def test_the_old_runs_paths_are_gone_after_the_cohort_rename(self):
+        old = f"/api/earthlab/participant-group/courses/craft/runs/{self.cohort.id}/learn"
+        self.assertEqual(self.client.get(old).status_code, 404)
+
+    def test_course_reaches_its_cohorts_by_the_cohorts_related_name(self):
+        self.assertEqual(list(self.course.cohorts.all()), [self.cohort])
+        self.assertEqual(list(self.cohort.enrollments.all()), [self.enrollment])
 
     def test_learn_is_a_404_for_a_member_who_is_not_enrolled(self):
         self.client.force_authenticate(self.outsider)
@@ -113,11 +121,11 @@ class StewardEnrollmentTests(TestCase):
         self.course = Course.objects.create(
             title="Craft", slug="craft", status=CourseStatus.PUBLISHED,
             sponsor_content_type=gct, sponsor_object_id=self.group.id)
-        self.run = CourseRun.objects.create(course=self.course, title="Cohort One")
+        self.cohort = Cohort.objects.create(course=self.course, title="Cohort One")
         Module.objects.create(course=self.course, title="Week 1", order_index=0)
         self.client = APIClient()
         self.client.force_authenticate(self.steward)
-        self.url = f"/api/earthlab/steward-group/courses/craft/runs/{self.run.id}/enrollments"
+        self.url = f"/api/earthlab/steward-group/courses/craft/cohorts/{self.cohort.id}/enrollments"
 
     def test_steward_adds_lists_and_drops_a_member(self):
         r = self.client.post(self.url, {"username": "S-Member"}, format="json")  # case-insensitive
@@ -132,12 +140,12 @@ class StewardEnrollmentTests(TestCase):
         self.assertEqual(dropped.json()["status"], "dropped")
         back = self.client.post(self.url, {"username": "s-member"}, format="json")
         self.assertEqual(back.status_code, 201)  # re-enrolled
-        self.assertEqual(Enrollment.objects.filter(course_run=self.run).count(), 1)
+        self.assertEqual(Enrollment.objects.filter(cohort=self.cohort).count(), 1)
 
     def test_the_enrolled_member_can_then_learn(self):
         self.client.post(self.url, {"username": "s-member"}, format="json")
         self.client.force_authenticate(self.member)
-        r = self.client.get(f"/api/earthlab/steward-group/courses/craft/runs/{self.run.id}/learn")
+        r = self.client.get(f"/api/earthlab/steward-group/courses/craft/cohorts/{self.cohort.id}/learn")
         self.assertEqual(r.status_code, 200)
 
     def test_rejects_a_non_member_an_unknown_name_and_a_blank_name(self):
@@ -171,12 +179,12 @@ class ModuleLessonTests(TestCase):
         self.course = Course.objects.create(
             title="Craft", slug="craft", status=CourseStatus.PUBLISHED,
             sponsor_content_type=gct, sponsor_object_id=self.group.id)
-        self.run = CourseRun.objects.create(course=self.course, title="Cohort One")
+        self.cohort = Cohort.objects.create(course=self.course, title="Cohort One")
         self.m1 = Module.objects.create(course=self.course, title="Recognize — Dancing Backwards", order_index=1)
         self.m2 = Module.objects.create(course=self.course, title="Shape", order_index=2)
-        Enrollment.objects.create(course_run=self.run, user=self.learner)
+        Enrollment.objects.create(cohort=self.cohort, user=self.learner)
         self.api = APIClient()
-        self.base = f"/api/earthlab/lesson-group/courses/craft/runs/{self.run.id}"
+        self.base = f"/api/earthlab/lesson-group/courses/craft/cohorts/{self.cohort.id}"
 
     def _import(self, **kw):
         import tempfile

@@ -11,13 +11,13 @@ from earthlab.choices import EnrollmentStatus
 
 class Enrollment(BaseModel):
     """
-    A user's enrollment in a specific CourseRun.
+    A user's enrollment in a specific Cohort.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
-    course_run = models.ForeignKey(
-        "earthlab.CourseRun",
+    cohort = models.ForeignKey(
+        "earthlab.Cohort",
         on_delete=models.CASCADE,
         related_name="enrollments",
     )
@@ -41,14 +41,14 @@ class Enrollment(BaseModel):
         ordering = ["-enrolled_at"]
         constraints = [
             models.UniqueConstraint(
-                fields=["course_run", "user"],
-                name="unique_enrollment_per_run",
+                fields=["cohort", "user"],
+                name="unique_enrollment_per_cohort",
             ),
         ]
         indexes = [
-            models.Index(fields=["course_run", "status"]),
+            models.Index(fields=["cohort", "status"]),
             models.Index(fields=["user", "status"]),
         ]
 
     def __str__(self):
-        return f"{self.user} → {self.course_run} ({self.status})"
+        return f"{self.user} → {self.cohort} ({self.status})"

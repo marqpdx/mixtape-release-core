@@ -1,4 +1,4 @@
-# earthlab/models/course_run.py
+# earthlab/models/cohort.py
 
 import uuid
 
@@ -6,13 +6,13 @@ from django.conf import settings
 from django.db import models
 
 from fundamentals.bases import BaseModel
-from earthlab.choices import CourseRunStatus, EnrollmentPolicy
+from earthlab.choices import CohortStatus, EnrollmentPolicy
 
 
-class CourseRun(BaseModel):
+class Cohort(BaseModel):
     """
     A specific offering of a Course. Courses can be offered multiple times,
-    each run with its own dates, enrollment cap, and status.
+    each Cohort with its own dates, enrollment cap, and status.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -20,20 +20,20 @@ class CourseRun(BaseModel):
     course = models.ForeignKey(
         "earthlab.Course",
         on_delete=models.CASCADE,
-        related_name="runs",
+        related_name="cohorts",
     )
 
     title = models.CharField(
         max_length=255,
         blank=True,
         default="",
-        help_text="Optional title for this run (e.g. 'Spring 2026 Cohort')",
+        help_text="Optional title for this Cohort (e.g. 'Spring 2026 Cohort')",
     )
 
     status = models.CharField(
         max_length=16,
-        choices=CourseRunStatus.choices,
-        default=CourseRunStatus.UPCOMING,
+        choices=CohortStatus.choices,
+        default=CohortStatus.UPCOMING,
     )
 
     enrollment_policy = models.CharField(
@@ -58,5 +58,5 @@ class CourseRun(BaseModel):
         ]
 
     def __str__(self):
-        label = self.title or f"Run {self.created_at:%Y-%m-%d}"
+        label = self.title or f"Cohort {self.created_at:%Y-%m-%d}"
         return f"{self.course} — {label}"

@@ -10,7 +10,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from earthlab.models import Course, Module, Lesson, CourseItem, CourseRun, Enrollment, LessonProgress
+from earthlab.models import Course, Module, Lesson, CourseItem, Cohort, Enrollment, LessonProgress
 from earthlab.choices import ProgressStatus
 from groups.models import Group
 from curation.models import Collection
@@ -607,28 +607,28 @@ def list_available_content(request, group_slug):
 # Course Runs
 # ============================================================================
 
-def _serialize_run(run):
+def _serialize_cohort(cohort):
     return {
-        'id': str(run.id),
-        'title': run.title,
-        'status': run.status,
-        'enrollment_policy': run.enrollment_policy,
-        'start_date': run.start_date,
-        'end_date': run.end_date,
-        'max_enrollment': run.max_enrollment,
-        'enrollment_count': run.enrollments.filter(
+        'id': str(cohort.id),
+        'title': cohort.title,
+        'status': cohort.status,
+        'enrollment_policy': cohort.enrollment_policy,
+        'start_date': cohort.start_date,
+        'end_date': cohort.end_date,
+        'max_enrollment': cohort.max_enrollment,
+        'enrollment_count': cohort.enrollments.filter(
             status__in=['enrolled', 'completed'],
         ).count(),
-        'created_at': run.created_at,
+        'created_at': cohort.created_at,
     }
 
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
-def list_or_create_runs(request, group_slug, course_slug):
+def list_or_create_cohorts(request, group_slug, course_slug):
     """
-    GET  /api/earthlab/{group_slug}/courses/{course_slug}/runs
-    POST /api/earthlab/{group_slug}/courses/{course_slug}/runs
+    GET  /api/earthlab/{group_slug}/courses/{course_slug}/cohorts
+    POST /api/earthlab/{group_slug}/courses/{course_slug}/cohorts
     """
     group, ct = _group_and_ct(group_slug)
     course = get_object_or_404(
@@ -638,14 +638,14 @@ def list_or_create_runs(request, group_slug, course_slug):
     )
 
     if request.method == 'GET':
-        runs = CourseRun.objects.filter(
+        cohorts = Cohort.objects.filter(
             course=course, deleted_at__isnull=True,
         ).order_by('-start_date', '-created_at')
-        return Response([_serialize_run(r) for r in runs])
+        return Response([_serialize_cohort(r) for r in cohorts])
 
     # POST
     with transaction.atomic():
-        run = CourseRun.objects.create(
+        cohort = Cohort.objects.create(
             course=course,
             title=request.data.get('title', ''),
             status=request.data.get('status', 'upcoming'),
@@ -654,15 +654,15 @@ def list_or_create_runs(request, group_slug, course_slug):
             end_date=request.data.get('end_date'),
             max_enrollment=request.data.get('max_enrollment'),
         )
-    return Response(_serialize_run(run), status=201)
+    return Response(_serialize_cohort(cohort), status=201)
 
 
 @api_view(['PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated])
-def run_detail(request, group_slug, course_slug, run_id):
+def cohort_detail(request, group_slug, course_slug, cohort_id):
     """
-    PATCH  /api/earthlab/{group_slug}/courses/{course_slug}/runs/{run_id}
-    DELETE /api/earthlab/{group_slug}/courses/{course_slug}/runs/{run_id}
+    PATCH  /api/earthlab/{group_slug}/courses/{course_slug}/cohorts/{cohort_id}
+    DELETE /api/earthlab/{group_slug}/courses/{course_slug}/cohorts/{cohort_id}
     """
     group, ct = _group_and_ct(group_slug)
     course = get_object_or_404(
@@ -670,45 +670,45 @@ def run_detail(request, group_slug, course_slug, run_id):
         sponsor_content_type=ct, sponsor_object_id=group.id,
         deleted_at__isnull=True,
     )
-    run = get_object_or_404(CourseRun, id=run_id, course=course, deleted_at__isnull=True)
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
 
     if request.method == 'PATCH':
         allowed = ['title', 'status', 'enrollment_policy', 'start_date', 'end_date', 'max_enrollment']
         with transaction.atomic():
             for field in allowed:
                 if field in request.data:
-                    setattr(run, field, request.data[field])
-            run.save()
-        return Response(_serialize_run(run))
+                    setattr(cohort, field, request.data[field])
+            cohort.save()
+        return Response(_serialize_cohort(cohort))
 
     # DELETE
-    run.deleted_at = timezone.now()
-    run.save(update_fields=['deleted_at'])
+    cohort.deleted_at = timezone.now()
+    cohort.save(update_fields=['deleted_at'])
     return Response(status=204)
 
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
-def enroll_in_run(request, group_slug, course_slug, run_id):
-    """POST /api/earthlab/{group_slug}/courses/{course_slug}/runs/{run_id}/enroll"""
+def enroll_in_cohort(request, group_slug, course_slug, cohort_id):
+    """POST /api/earthlab/{group_slug}/courses/{course_slug}/cohorts/{cohort_id}/enroll"""
     group, ct = _group_and_ct(group_slug)
     course = get_object_or_404(
         Course, slug=course_slug,
         sponsor_content_type=ct, sponsor_object_id=group.id,
         deleted_at__isnull=True,
     )
-    run = get_object_or_404(CourseRun, id=run_id, course=course, deleted_at__isnull=True)
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
 
-    if run.enrollment_policy == 'closed':
+    if cohort.enrollment_policy == 'closed':
         return Response({'error': 'Enrollment is closed'}, status=400)
 
-    if run.max_enrollment:
-        current = run.enrollments.filter(status__in=['enrolled', 'completed']).count()
-        if current >= run.max_enrollment:
-            return Response({'error': 'Course run is full'}, status=400)
+    if cohort.max_enrollment:
+        current = cohort.enrollments.filter(status__in=['enrolled', 'completed']).count()
+        if current >= cohort.max_enrollment:
+            return Response({'error': 'Cohort is full'}, status=400)
 
     enrollment, created = Enrollment.objects.get_or_create(
-        course_run=run,
+        cohort=cohort,
         user=request.user,
         defaults={'status': 'enrolled'},
     )
@@ -726,16 +726,16 @@ def enroll_in_run(request, group_slug, course_slug, run_id):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
-def get_progress(request, group_slug, course_slug, run_id):
-    """GET /api/earthlab/{group_slug}/courses/{course_slug}/runs/{run_id}/progress"""
+def get_progress(request, group_slug, course_slug, cohort_id):
+    """GET /api/earthlab/{group_slug}/courses/{course_slug}/cohorts/{cohort_id}/progress"""
     group, ct = _group_and_ct(group_slug)
     course = get_object_or_404(
         Course, slug=course_slug,
         sponsor_content_type=ct, sponsor_object_id=group.id,
         deleted_at__isnull=True,
     )
-    run = get_object_or_404(CourseRun, id=run_id, course=course, deleted_at__isnull=True)
-    enrollment = get_object_or_404(Enrollment, course_run=run, user=request.user)
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
+    enrollment = get_object_or_404(Enrollment, cohort=cohort, user=request.user)
 
     lesson_progress = LessonProgress.objects.filter(enrollment=enrollment)
     total_items = CourseItem.objects.filter(course=course).count()
@@ -762,16 +762,16 @@ def get_progress(request, group_slug, course_slug, run_id):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
-def mark_lesson_complete(request, group_slug, course_slug, run_id):
-    """POST /api/earthlab/{group_slug}/courses/{course_slug}/runs/{run_id}/mark-complete"""
+def mark_lesson_complete(request, group_slug, course_slug, cohort_id):
+    """POST /api/earthlab/{group_slug}/courses/{course_slug}/cohorts/{cohort_id}/mark-complete"""
     group, ct = _group_and_ct(group_slug)
     course = get_object_or_404(
         Course, slug=course_slug,
         sponsor_content_type=ct, sponsor_object_id=group.id,
         deleted_at__isnull=True,
     )
-    run = get_object_or_404(CourseRun, id=run_id, course=course, deleted_at__isnull=True)
-    enrollment = get_object_or_404(Enrollment, course_run=run, user=request.user)
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
+    enrollment = get_object_or_404(Enrollment, cohort=cohort, user=request.user)
 
     content_type_label = request.data.get('content_type', 'lesson')
     content_id = request.data.get('content_id', '')
