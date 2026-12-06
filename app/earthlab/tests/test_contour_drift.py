@@ -115,7 +115,7 @@ class ModelAndApiMatchTheBindingTests(_SurfaceBase):
 
 
 class ScaffoldMatchesTheShapeTests(unittest.TestCase):
-    """Course One (zz/course-one-scaffold.md) is the test case: it must read as the Shape says."""
+    """Course One (courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/…-scaffold.md) is the test case: it must read as the Shape says."""
 
     @staticmethod
     def _blocks():
@@ -189,7 +189,7 @@ class RoundTripTests(_SurfaceBase):
 
 
 class CourseOneIsTheTestCaseTests(_SurfaceBase):
-    """zz/course-one-scaffold.md, read by the real parser and planner."""
+    """courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/…-scaffold.md, read by the real parser and planner."""
 
     def test_course_one_plans_without_red_or_unknown_keys(self):
         from earthlab.provisioning import build_plan, parse_scaffold_text

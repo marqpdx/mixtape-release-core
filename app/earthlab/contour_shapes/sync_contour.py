@@ -16,7 +16,7 @@ SOURCES = {
     "education/module.shape.yaml": DRAFT / "education/module.shape.yaml",
     "education/module.schema.json": DRAFT / "education/module.schema.json",
     "shared/composition_envelope.schema.json": DRAFT / "shared/composition_envelope.schema.json",
-    "examples/course-one-scaffold.md": PJ / "zz/course-one-scaffold.md",
+    "examples/course-one-scaffold.md": PJ / "courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/the-craft-of-knowledge-course-one-foundations-scaffold.md",
 }
 commit = subprocess.run(["git", "-C", str(PJ), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
 pins = {"puddlejump_commit": commit, "files": {}}

@@ -1,5 +1,5 @@
 # Import (apply) of a scaffold: the plan, the records, delete-and-reimport. Synthetic group;
-# the scaffold is core's pinned copy of Course One (zz/course-one-scaffold.md).
+# the scaffold is core's pinned copy of Course One (courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/…-scaffold.md).
 from pathlib import Path
 
 from earthlab.models import Course, Module

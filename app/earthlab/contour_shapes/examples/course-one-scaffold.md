@@ -1,4 +1,22 @@
+---
+title: "Course One scaffold — The Craft of Knowledge: Foundations"
+status: draft
+class: spec
+library: courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/
+created: 2026-12-01
+last_updated: 2026-12-06
+promoted_from: zz/course-one-scaffold.md
+derived_from:
+  - zz/course-scaffold-template.md
+related_to:
+  - courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/course-one-foundations.md
+  - courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/course-one-week-one-lessons.md
+---
+
 # Course One scaffold — The Craft of Knowledge: Foundations
+
+> **Headnote (2026-12-06, moved):** Moved from `zz/course-one-scaffold.md` into the Course Library (CTO, 2026-12-06), with its source material beside it; the `content:` pointers below are relative to this directory and still resolve unchanged. Front matter added; the YAML block and modules are untouched. Core pins a copy as a test fixture (`app/earthlab/contour_shapes/examples/course-one-scaffold.md`): its sync source path must change to this file, and a re-sync will carry the front matter (the parser reads the YAML fence and `## Module:` sections, so it is ignored). Earlier Headnotes below name `zz/` paths as they were.
+
 
 > **Headnote (2026-12-01):** First instance of `zz/course-scaffold-template.md`, drafted in an interview with the CTO. Content is pointed to, not copied: it stays in `zz/course-one-foundations.md` (section numbers below). Module summaries, audiences and expectations are first drafts written from that document for the CTO to correct. The title is the working title (the foundations doc lists the final title as an open decision). Learners are out of this scaffold, by decision.
 
