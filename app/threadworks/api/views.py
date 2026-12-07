@@ -13,7 +13,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.auth import get_user_model
 from groups.models import Group
 from groups.permissions import canUserModerateGroupUser, isGroupMemberUser
-from ..sponsor_access import _cohort_ct, cohort_of, forum_for_request, can_view_cohort_forum  # noqa: F401
+from ..sponsor_access import _cohort_ct, visible_cohort_ids, cohort_of, forum_for_request, can_view_cohort_forum  # noqa: F401
 
 CustomUser = get_user_model()
 
@@ -516,10 +516,15 @@ class DiscussionRecentListView(generics.ListAPIView):
     serializer_class = DiscussionSummarySerializer
 
     def get_queryset(self):
+        user = self.request.user
+        # Forums the member belongs to, plus Cohort Forums they may see (enrollment is the only roster there).
+        cohort_forums = Q(
+            forum__sponsor_content_type=_cohort_ct(),
+            forum__sponsor_object_id__in=visible_cohort_ids(user),
+        )
         return (
             Discussion.objects.filter(
-                forum__memberships__user=self.request.user,
-                forum__memberships__is_active=True,
+                Q(forum__memberships__user=user, forum__memberships__is_active=True) | cohort_forums,
                 is_deleted=False,
                 forum__is_archived=False,
             )

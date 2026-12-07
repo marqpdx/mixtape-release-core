@@ -13,7 +13,9 @@ from rest_framework.response import Response
 from earthlab.models import Course, Module, Lesson, CourseItem, Cohort, Enrollment, LessonProgress
 from earthlab.choices import ProgressStatus
 from groups.models import Group
+from groups.services.groups import GroupService
 from curation.models import Collection
+from threadworks.sponsor_access import archive_cohort_forum, cohort_forum, create_cohort_forum
 
 
 def _group_and_ct(group_slug):
@@ -612,8 +614,21 @@ def list_available_content(request, group_slug):
 # Course Runs
 # ============================================================================
 
+def _is_steward(user, group):
+    """Site staff, or an admin or steward of the Group (as earthlab/api/steward_views.py)."""
+    if user.is_staff:
+        return True
+    membership = GroupService.get_user_membership(group, user)
+    return bool(membership and (membership.is_admin() or membership.is_steward()))
+
+
+_NOT_STEWARD = {'detail': 'Group admin or steward required.'}
+
+
 def _serialize_cohort(cohort):
+    forum = cohort_forum(cohort)
     return {
+        'forum_slug': forum.slug if forum else None,
         'id': str(cohort.id),
         'title': cohort.title,
         'status': cohort.status,
@@ -649,6 +664,8 @@ def list_or_create_cohorts(request, group_slug, course_slug):
         return Response([_serialize_cohort(r) for r in cohorts])
 
     # POST
+    if not _is_steward(request.user, group):
+        return Response(_NOT_STEWARD, status=403)
     with transaction.atomic():
         cohort = Cohort.objects.create(
             course=course,
@@ -659,6 +676,8 @@ def list_or_create_cohorts(request, group_slug, course_slug):
             end_date=request.data.get('end_date'),
             max_enrollment=request.data.get('max_enrollment'),
         )
+        if request.data.get('with_forum') in (True, 'true', 'True', 1, '1'):
+            create_cohort_forum(cohort, request.user)     # the instructor's opt-in to a Threadworks Forum
     return Response(_serialize_cohort(cohort), status=201)
 
 
@@ -676,6 +695,8 @@ def cohort_detail(request, group_slug, course_slug, cohort_id):
         deleted_at__isnull=True,
     )
     cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
+    if not _is_steward(request.user, group):
+        return Response(_NOT_STEWARD, status=403)
 
     if request.method == 'PATCH':
         allowed = ['title', 'status', 'enrollment_policy', 'start_date', 'end_date', 'max_enrollment']
@@ -690,6 +711,29 @@ def cohort_detail(request, group_slug, course_slug, cohort_id):
     cohort.deleted_at = timezone.now()
     cohort.save(update_fields=['deleted_at'])
     return Response(status=204)
+
+
+@api_view(['POST', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def cohort_forum_opt_in(request, group_slug, course_slug, cohort_id):
+    """
+    POST   .../cohorts/{cohort_id}/forum  — attach the Cohort's Threadworks Forum (idempotent; reopens an archived one)
+    DELETE .../cohorts/{cohort_id}/forum  — opt out: archive it (posts stay)
+    """
+    group, ct = _group_and_ct(group_slug)
+    course = get_object_or_404(
+        Course, slug=course_slug,
+        sponsor_content_type=ct, sponsor_object_id=group.id,
+        deleted_at__isnull=True,
+    )
+    cohort = get_object_or_404(Cohort, id=cohort_id, course=course, deleted_at__isnull=True)
+    if not _is_steward(request.user, group):
+        return Response(_NOT_STEWARD, status=403)
+    if request.method == 'DELETE':
+        archive_cohort_forum(cohort)
+        return Response(status=204)
+    forum = create_cohort_forum(cohort, request.user)
+    return Response({'forum_slug': forum.slug}, status=201)
 
 
 @api_view(['POST'])

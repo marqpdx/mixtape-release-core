@@ -73,6 +73,9 @@ def create_cohort_forum(cohort, created_by):
         raise PermissionDenied("Only Group admins and stewards may create a Cohort Forum.")
     existing = Forum.objects.filter(sponsor_content_type=_cohort_ct(), sponsor_object_id=cohort.pk).first()
     if existing:
+        if existing.is_archived:                      # opting back in reopens the same Forum
+            existing.is_archived = False
+            existing.save(update_fields=["is_archived", "updated_at"])
         return existing
     course = cohort.course
     label = cohort.title or "Cohort"
@@ -85,3 +88,37 @@ def create_cohort_forum(cohort, created_by):
     forum.set_sponsor(cohort)
     forum.save()
     return forum
+
+
+def cohort_forum(cohort):
+    """The Cohort's open (not archived) Forum, or None."""
+    return Forum.objects.filter(
+        sponsor_content_type=_cohort_ct(), sponsor_object_id=cohort.pk, is_archived=False).first()
+
+
+def archive_cohort_forum(cohort):
+    """Opt the Cohort out of its Forum: archive it (posts stay; the Forum stops being reachable)."""
+    Forum.objects.filter(sponsor_content_type=_cohort_ct(), sponsor_object_id=cohort.pk,
+                         is_archived=False).update(is_archived=True)
+
+
+def visible_cohort_ids(user):
+    """Ids of the Cohorts whose Forums this user may see: enrolled or completed, or steward of the Course's Group."""
+    if not user or not user.is_authenticated:
+        return []
+    from earthlab.models import Cohort, Enrollment
+    from groups.models import Group, GroupMembership
+    ids = set(Enrollment.objects.filter(user=user, status__in=_ACCESS_STATUSES)
+              .values_list("cohort_id", flat=True))
+    group_ct = ContentType.objects.get_for_model(Group)
+    user_ct = ContentType.objects.get_for_model(user)
+    staff_groups = [
+        m.group_id for m in GroupMembership.objects.filter(
+            member_content_type=user_ct, member_object_id=user.pk, is_active=True, is_pending=False)
+        if m.is_admin() or m.is_steward()
+    ]
+    if staff_groups:
+        ids |= set(Cohort.objects.filter(
+            course__sponsor_content_type=group_ct, course__sponsor_object_id__in=staff_groups,
+            deleted_at__isnull=True).values_list("id", flat=True))
+    return list(ids)

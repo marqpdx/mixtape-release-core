@@ -43,6 +43,7 @@ urlpatterns = [
     # Course Runs
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts', views.list_or_create_cohorts),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>', views.cohort_detail),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/forum', views.cohort_forum_opt_in),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/enroll', views.enroll_in_cohort),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/progress', views.get_progress),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/mark-complete', views.mark_lesson_complete),

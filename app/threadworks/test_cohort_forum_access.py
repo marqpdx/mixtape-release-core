@@ -15,7 +15,7 @@ from threadworks.sponsor_access import can_view_cohort_forum, create_cohort_foru
 User = get_user_model()
 
 
-class CohortForumAccessTests(_SurfaceBase):
+class _CohortForumBase(_SurfaceBase):
     def setUp(self):
         super().setUp()  # self.user is the Group's creator (admin); self.group is the sponsor Group
         course = Course(title="Course One", slug="course-one", status="draft",
@@ -47,6 +47,8 @@ class CohortForumAccessTests(_SurfaceBase):
                 c.get(f"{base}/discussions/{self.discussion.slug}").status_code,
                 c.get(f"{base}/feed").status_code]
 
+
+class CohortForumAccessTests(_CohortForumBase):
     def test_enrolled_learner_can_read(self):
         self.assertEqual(self._statuses(self.learner), [200, 200, 200, 200])
 
@@ -127,3 +129,27 @@ class CreateCohortForumTests(_SurfaceBase):
         with self.assertRaises(PermissionDenied):
             create_cohort_forum(self.cohort, stranger)
         self.assertEqual(Forum.objects.count(), before)
+
+
+class MyDiscussionsAcrossForumsTests(_CohortForumBase):
+    """discussions/recent/ also lists Cohort Forum Discussions the member can see."""
+    def _recent(self, user):
+        r = self._client(user).get("/api/threadworks/discussions/recent/")
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        rows = data["results"] if isinstance(data, dict) and "results" in data else data
+        return [d["slug"] for d in rows if d["forum_slug"] == self.slug]
+
+    def test_enrolled_learner_sees_it_without_any_forum_membership_row(self):
+        self.assertEqual(self._recent(self.learner), [self.discussion.slug])
+
+    def test_alumni_still_see_it(self):
+        Enrollment.objects.filter(user=self.learner).update(status=EnrollmentStatus.COMPLETED)
+        self.assertEqual(self._recent(self.learner), [self.discussion.slug])
+
+    def test_group_admin_sees_the_forums_they_steward(self):
+        self.assertEqual(self._recent(self.user), [self.discussion.slug])
+
+    def test_dropped_and_outsider_do_not(self):
+        self.assertEqual(self._recent(self.dropped), [])
+        self.assertEqual(self._recent(self.outsider), [])
