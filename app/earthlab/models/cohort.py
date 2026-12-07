@@ -3,6 +3,8 @@
 import uuid
 
 from django.conf import settings
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.db import models
 
 from fundamentals.bases import BaseModel
@@ -22,6 +24,12 @@ class Cohort(BaseModel):
         on_delete=models.CASCADE,
         related_name="cohorts",
     )
+
+    # The sponsor (Group or member) the Course had when this Cohort was created. A Course transfer
+    # changes the Course's sponsor, not this one: past Cohorts keep saying who sponsored them.
+    sponsor_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+    sponsor_object_id = models.UUIDField()
+    sponsor = GenericForeignKey("sponsor_content_type", "sponsor_object_id")
 
     title = models.CharField(
         max_length=255,
@@ -55,7 +63,15 @@ class Cohort(BaseModel):
         ordering = ["-start_date", "-created_at"]
         indexes = [
             models.Index(fields=["course", "status"]),
+            models.Index(fields=["sponsor_content_type", "sponsor_object_id"], name="earthlab_co_sponsor_idx"),
         ]
+
+    def save(self, *args, **kwargs):
+        # Record the sponsor once, from the Course, when the Cohort is first saved.
+        if not self.sponsor_object_id and self.course_id:
+            self.sponsor_content_type_id = self.course.sponsor_content_type_id
+            self.sponsor_object_id = self.course.sponsor_object_id
+        super().save(*args, **kwargs)
 
     def __str__(self):
         label = self.title or f"Cohort {self.created_at:%Y-%m-%d}"
