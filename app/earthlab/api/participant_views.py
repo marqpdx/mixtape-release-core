@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from earthlab.choices import CourseStatus, EnrollmentStatus, LessonStatus, ProgressStatus
 from earthlab.models import Course, Cohort, Enrollment, Lesson, LessonProgress, Module, ModuleProgress
 from groups.models import Group
+from threadworks.sponsor_access import cohort_forum
 
 LEARNER_STATUSES = [EnrollmentStatus.ENROLLED, EnrollmentStatus.COMPLETED]
 
@@ -141,6 +142,7 @@ def cohort_learn(request, group_slug, course_slug, cohort_id):
     items = [_serialize_learner_module(m, progress.get(m.id), by_module.get(m.id, ())) for m in modules]
     done = sum(1 for i in items if i['status'] == ProgressStatus.COMPLETED)
     next_module = next((i for i in items if i['status'] != ProgressStatus.COMPLETED), None)
+    forum = cohort_forum(cohort)   # None unless the steward opted this Cohort in to a Forum
     return Response({
         'group': {'slug': group.slug, 'title': group.title},
         'course': {'id': str(course.id), 'title': course.title, 'slug': course.slug,
@@ -148,7 +150,8 @@ def cohort_learn(request, group_slug, course_slug, cohort_id):
                    'learning_objectives': course.learning_objectives,
                    'estimated_duration': course.estimated_duration},
         'cohort': {'id': str(cohort.id), 'title': cohort.title, 'status': cohort.status,
-                'start_date': cohort.start_date, 'end_date': cohort.end_date},
+                'start_date': cohort.start_date, 'end_date': cohort.end_date,
+                'forum_slug': forum.slug if forum else None},
         'enrollment': {'id': str(enrollment.id), 'status': enrollment.status},
         'modules': items,
         'modules_total': len(items),

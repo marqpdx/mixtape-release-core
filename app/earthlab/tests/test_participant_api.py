@@ -52,6 +52,12 @@ class ParticipantApiTests(TestCase):
         self.assertEqual(data["next_module_id"], str(self.m1.id))
         self.assertEqual(data["cohort"]["title"], "Cohort One")
 
+    def test_learn_carries_the_cohort_forum_slug_only_when_opted_in(self):
+        from threadworks.sponsor_access import create_cohort_forum
+        self.assertIsNone(self.client.get(f"{self.base}/learn").json()["cohort"]["forum_slug"])
+        forum = create_cohort_forum(self.cohort, self.steward)
+        self.assertEqual(self.client.get(f"{self.base}/learn").json()["cohort"]["forum_slug"], forum.slug)
+
     def test_the_old_runs_paths_are_gone_after_the_cohort_rename(self):
         old = f"/api/earthlab/participant-group/courses/craft/runs/{self.cohort.id}/learn"
         self.assertEqual(self.client.get(old).status_code, 404)
