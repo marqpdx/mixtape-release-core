@@ -99,6 +99,17 @@ class CohortForumAccessTests(_CohortForumBase):
         self.assertEqual(r.json()["recent_discussions"], [])
         self.assertEqual(r.json()["recent_posts"], [])
 
+    def test_course_sponsored_forum_is_staff_only_until_its_rule_is_written(self):
+        course = self.cohort.course
+        cf = Forum(title="Course Forum", slug="course-forum", visibility="public", submitted_by=self.user)
+        cf.set_sponsor(course)
+        cf.save()
+        url = "/api/threadworks/course-forum"
+        self.assertEqual(self._client(self.user).get(url).status_code, 200)       # group admin
+        self.assertEqual(self._client(self.learner).get(url).status_code, 404)    # enrolled is not enough
+        self.assertEqual(self._client(self.outsider).get(url).status_code, 404)
+        self.assertEqual(self._client(None).get(url).status_code, 404)
+
     def test_group_forum_is_unchanged(self):
         gf = Forum(title="Open", slug="open-forum", visibility="public", submitted_by=self.user)
         gf.set_sponsor(self.group)

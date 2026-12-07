@@ -6,7 +6,8 @@ A Cohort Forum is private to its Cohort. Enrollment is the only membership: lear
 Enrollment is `enrolled` or `completed` (alumni keep access), plus the Group admins and
 stewards of the Course's sponsoring Group, plus site staff. A dropped or waitlisted learner has no
 access, and the posts they made stay. Everyone else gets a 404, so the Forum's existence is not
-revealed. Forums with any other sponsor are untouched.
+revealed. A Forum sponsored by any other EarthLab model (a Course) is staff-only until its own
+access rule is written. Forums with any other sponsor (Group, User) are untouched.
 """
 
 from django.contrib.contenttypes.models import ContentType
@@ -47,7 +48,32 @@ def is_cohort_staff(user, cohort):
     return bool(membership and (membership.is_admin() or membership.is_steward()))
 
 
+def _is_other_earthlab_sponsor(forum):
+    """True when an EarthLab model other than Cohort (a Course, a future Series) sponsors the Forum."""
+    ct = forum.sponsor_content_type
+    return bool(ct and ct.app_label == "earthlab" and ct.model != "cohort")
+
+
+def _is_earthlab_sponsor_staff(user, forum):
+    """Site staff, or admin/steward of the Group that owns the sponsoring Course."""
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_staff or user.is_superuser:
+        return True
+    from groups.models import Group
+    from groups.services.groups import GroupService
+    course = forum.sponsor if forum.sponsor_content_type.model == "course" else None
+    if course is None or course.sponsor_content_type_id != ContentType.objects.get_for_model(Group).id:
+        return False
+    membership = GroupService.get_user_membership(course.sponsor, user)
+    return bool(membership and (membership.is_admin() or membership.is_steward()))
+
+
 def can_view_cohort_forum(user, forum):
+    # Closed by default: an EarthLab sponsor other than Cohort (a Course Forum is deferred, with
+    # its own access rule to be written) is staff-only until that rule exists, never open to all.
+    if _is_other_earthlab_sponsor(forum):
+        return _is_earthlab_sponsor_staff(user, forum)
     cohort = cohort_of(forum)
     if cohort is None:
         return True
