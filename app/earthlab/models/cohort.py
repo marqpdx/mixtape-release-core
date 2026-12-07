@@ -8,7 +8,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import models
 
 from fundamentals.bases import BaseModel
-from earthlab.choices import CohortStatus, EnrollmentPolicy
+from earthlab.choices import CohortStatus, EnrollmentEligibility, EnrollmentPolicy
 
 
 class Cohort(BaseModel):
@@ -50,6 +50,15 @@ class Cohort(BaseModel):
         default=EnrollmentPolicy.OPEN,
     )
 
+    enrollment_eligibility = models.CharField(
+        max_length=16,
+        choices=EnrollmentEligibility.choices,
+        null=True,
+        blank=True,
+        default=None,
+        help_text="This Cohort's own eligibility; null inherits the Course. Counts only if the Course allows overrides",
+    )
+
     start_date = models.DateTimeField(null=True, blank=True)
     end_date = models.DateTimeField(null=True, blank=True)
 
@@ -72,6 +81,12 @@ class Cohort(BaseModel):
             self.sponsor_content_type_id = self.course.sponsor_content_type_id
             self.sponsor_object_id = self.course.sponsor_object_id
         super().save(*args, **kwargs)
+
+    def effective_eligibility(self) -> str:
+        """The Cohort's own value when it has one and the Course allows overrides; otherwise the Course's."""
+        if self.enrollment_eligibility and self.course.cohorts_may_override:
+            return self.enrollment_eligibility
+        return self.course.enrollment_eligibility
 
     def __str__(self):
         label = self.title or f"Cohort {self.created_at:%Y-%m-%d}"

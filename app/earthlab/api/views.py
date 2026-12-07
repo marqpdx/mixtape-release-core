@@ -11,11 +11,19 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from earthlab.models import Course, Module, Lesson, CourseItem, Cohort, Enrollment, LessonProgress
-from earthlab.choices import ProgressStatus
+from earthlab.choices import EnrollmentEligibility, ProgressStatus
 from groups.models import Group
 from groups.services.groups import GroupService
 from curation.models import Collection
 from threadworks.sponsor_access import archive_cohort_forum, cohort_forum, create_cohort_forum
+
+
+_ELIGIBILITY_VALUES = {v for v, _ in EnrollmentEligibility.choices}
+_ELIGIBILITY_ERROR = {'error': 'enrollment_eligibility must be "group_members" or "any_member".'}
+
+
+def _truthy(value):
+    return value in (True, 'true', 'True', 1, '1')
 
 
 def _group_and_ct(group_slug):
@@ -34,6 +42,8 @@ def _serialize_course(c):
         'status': c.status,
         'difficulty_level': c.difficulty_level,
         'delivery_type': c.delivery_type,
+        'enrollment_eligibility': c.enrollment_eligibility,
+        'cohorts_may_override': c.cohorts_may_override,
         'estimated_duration': c.estimated_duration,
         'learning_objectives': c.learning_objectives,
         'flow_mode': c.flow_mode,
@@ -127,6 +137,9 @@ def list_or_create_courses(request, group_slug):
         return Response([_serialize_course(c) for c in courses])
 
     # POST — create
+    eligibility = request.data.get('enrollment_eligibility', EnrollmentEligibility.GROUP_MEMBERS)
+    if eligibility not in _ELIGIBILITY_VALUES:
+        return Response(_ELIGIBILITY_ERROR, status=400)
     with transaction.atomic():
         course = Course(
             title=request.data.get('title', ''),
@@ -135,6 +148,8 @@ def list_or_create_courses(request, group_slug):
             status=request.data.get('status', 'draft'),
             difficulty_level=request.data.get('difficulty_level', ''),
             delivery_type=request.data.get('delivery_type', 'self_paced'),
+            enrollment_eligibility=eligibility,
+            cohorts_may_override=_truthy(request.data.get('cohorts_may_override')),
             estimated_duration=request.data.get('estimated_duration'),
             learning_objectives=request.data.get('learning_objectives', []),
             author=request.user,
@@ -265,10 +280,16 @@ def course_detail(request, group_slug, course_slug):
             'title', 'summary', 'body', 'status', 'difficulty_level',
             'delivery_type', 'estimated_duration', 'learning_objectives',
         ]
+        if request.data.get('enrollment_eligibility', EnrollmentEligibility.GROUP_MEMBERS) not in _ELIGIBILITY_VALUES:
+            return Response(_ELIGIBILITY_ERROR, status=400)
         with transaction.atomic():
             for field in allowed:
                 if field in request.data:
                     setattr(course, field, request.data[field])
+            if 'enrollment_eligibility' in request.data:
+                course.enrollment_eligibility = request.data['enrollment_eligibility']
+            if 'cohorts_may_override' in request.data:
+                course.cohorts_may_override = _truthy(request.data['cohorts_may_override'])
             if 'ignored' in request.data:
                 ign = request.data['ignored']
                 course.ignored = [str(i) for i in ign] if isinstance(ign, list) else []
@@ -633,6 +654,8 @@ def _serialize_cohort(cohort):
         'title': cohort.title,
         'status': cohort.status,
         'enrollment_policy': cohort.enrollment_policy,
+        'enrollment_eligibility': cohort.enrollment_eligibility,
+        'effective_enrollment_eligibility': cohort.effective_eligibility(),
         'start_date': cohort.start_date,
         'end_date': cohort.end_date,
         'max_enrollment': cohort.max_enrollment,
@@ -641,6 +664,23 @@ def _serialize_cohort(cohort):
         ).count(),
         'created_at': cohort.created_at,
     }
+
+
+def _cohort_override(course, data):
+    """(value, None) for a Cohort's own eligibility from request data, or (None, Response) when it is refused.
+
+    Null or empty means inherit the Course. A value is accepted only when the Course allows overrides.
+    """
+    if 'enrollment_eligibility' not in data:
+        return None, None
+    value = data['enrollment_eligibility'] or None
+    if value is None:
+        return None, None
+    if value not in _ELIGIBILITY_VALUES:
+        return None, Response(_ELIGIBILITY_ERROR, status=400)
+    if not course.cohorts_may_override:
+        return None, Response({'error': 'This Course does not allow its Cohorts to override eligibility.'}, status=400)
+    return value, None
 
 
 @api_view(['GET', 'POST'])
@@ -666,12 +706,16 @@ def list_or_create_cohorts(request, group_slug, course_slug):
     # POST
     if not _is_steward(request.user, group):
         return Response(_NOT_STEWARD, status=403)
+    override, error = _cohort_override(course, request.data)
+    if error:
+        return error
     with transaction.atomic():
         cohort = Cohort.objects.create(
             course=course,
             title=request.data.get('title', ''),
             status=request.data.get('status', 'upcoming'),
             enrollment_policy=request.data.get('enrollment_policy', 'open'),
+            enrollment_eligibility=override,
             start_date=request.data.get('start_date'),
             end_date=request.data.get('end_date'),
             max_enrollment=request.data.get('max_enrollment'),
@@ -700,10 +744,15 @@ def cohort_detail(request, group_slug, course_slug, cohort_id):
 
     if request.method == 'PATCH':
         allowed = ['title', 'status', 'enrollment_policy', 'start_date', 'end_date', 'max_enrollment']
+        override, error = _cohort_override(course, request.data)
+        if error:
+            return error
         with transaction.atomic():
             for field in allowed:
                 if field in request.data:
                     setattr(cohort, field, request.data[field])
+            if 'enrollment_eligibility' in request.data:
+                cohort.enrollment_eligibility = override
             cohort.save()
         return Response(_serialize_cohort(cohort))
 
@@ -750,6 +799,11 @@ def enroll_in_cohort(request, group_slug, course_slug, cohort_id):
 
     if cohort.enrollment_policy == 'closed':
         return Response({'error': 'Enrollment is closed'}, status=400)
+    if cohort.enrollment_policy == 'invite':
+        return Response({'error': 'Enrollment is by invitation'}, status=400)
+    if (cohort.effective_eligibility() == EnrollmentEligibility.GROUP_MEMBERS
+            and not GroupService.get_user_membership(group, request.user)):
+        return Response({'error': 'This course is open to members of the group only.'}, status=403)
 
     if cohort.max_enrollment:
         current = cohort.enrollments.filter(status__in=['enrolled', 'completed']).count()

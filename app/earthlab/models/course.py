@@ -4,7 +4,7 @@ from django.db import models
 
 from fundamentals.models import BaseContent
 from fundamentals.mixins import CuratedSequenceMixin, FlowMode
-from earthlab.choices import CourseStatus, DifficultyLevel, DeliveryType
+from earthlab.choices import CourseStatus, DifficultyLevel, DeliveryType, EnrollmentEligibility
 
 
 class Course(BaseContent, CuratedSequenceMixin):
@@ -45,6 +45,17 @@ class Course(BaseContent, CuratedSequenceMixin):
         max_length=16,
         choices=DeliveryType.choices,
         default=DeliveryType.SELF_PACED,
+    )
+
+    enrollment_eligibility = models.CharField(
+        max_length=16,
+        choices=EnrollmentEligibility.choices,
+        default=EnrollmentEligibility.GROUP_MEMBERS,
+        help_text="Who may enrol, be added or be invited: the sponsor Group's members, or any Crossroads member",
+    )
+    cohorts_may_override = models.BooleanField(
+        default=False,
+        help_text="Whether a Cohort may set its own eligibility, more private or less",
     )
 
     ignored = models.JSONField(

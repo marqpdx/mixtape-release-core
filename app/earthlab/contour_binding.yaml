@@ -51,6 +51,8 @@ course:
       slug_history: slug bookkeeping
       slug_is_custom: slug bookkeeping
       flow_mode: sequencing, set by CuratedSequenceMixin
+      enrollment_eligibility: operational enrolment rule (who may enrol), not course content; the Shape has no meaning for it
+      cohorts_may_override: as enrollment_eligibility
       author: the steward is resolved by provisioning, not stored as a Shape field
       author_name: as author
       submitted_by: as author
@@ -61,6 +63,8 @@ course:
     api:
       id: identity
       slug: derived from title
+      enrollment_eligibility: as the model column enrollment_eligibility
+      cohorts_may_override: as the model column cohorts_may_override
       flow_mode: sequencing
       created_at: audit
       updated_at: audit

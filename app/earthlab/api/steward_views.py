@@ -3,7 +3,8 @@
 # A steward's control over who is in a cohort (course participant experience).
 # Listing, adding and dropping enrolments for other members. Self-enrolment
 # stays in views.enroll_in_cohort. Group admins, stewards and staff only; the
-# person enrolled must already be a member of the course's group.
+# person enrolled must be a member of the course's group unless the Cohort's
+# effective eligibility is any_member.
 
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
@@ -13,7 +14,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from earthlab.choices import EnrollmentStatus, ProgressStatus
+from earthlab.choices import EnrollmentEligibility, EnrollmentStatus, ProgressStatus
 from earthlab.models import Course, Cohort, Enrollment, Module, ModuleProgress
 from groups.models import Group
 from groups.services.groups import GroupService
@@ -76,7 +77,8 @@ def cohort_enrollments(request, group_slug, course_slug, cohort_id):
     user = User.objects.filter(username__iexact=username).first()
     if user is None:
         return Response({'error': f'No member named "{username}".'}, status=404)
-    if not GroupService.get_user_membership(group, user):
+    if (cohort.effective_eligibility() == EnrollmentEligibility.GROUP_MEMBERS
+            and not GroupService.get_user_membership(group, user)):
         return Response({'error': f'{user.username} is not a member of this group.'}, status=400)
 
     with transaction.atomic():

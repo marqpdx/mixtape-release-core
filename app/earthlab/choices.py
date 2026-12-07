@@ -41,6 +41,12 @@ class EnrollmentPolicy(models.TextChoices):
     CLOSED = "closed", "Closed"
 
 
+class EnrollmentEligibility(models.TextChoices):
+    """Who may enrol, be added, or be invited (CTO, 2026-12-07). How they get in is the Cohort's enrollment_policy."""
+    GROUP_MEMBERS = "group_members", "Group members only"
+    ANY_MEMBER = "any_member", "Any Crossroads member"
+
+
 class EnrollmentStatus(models.TextChoices):
     ENROLLED = "enrolled", "Enrolled"
     COMPLETED = "completed", "Completed"
