@@ -549,7 +549,9 @@ def apply_plan(plan: Plan, *, user) -> dict[str, Any]:
                 wanted = None
             if wanted and not Module.objects.filter(pk=wanted).exists():
                 data["id"] = wanted
-            Module.objects.create(**data)
+            module = Module(**data)
+            module.sync_span_parts()
+            module.save()
             made += 1
     return {"course": course, "modules": made, "skipped": skipped}
 

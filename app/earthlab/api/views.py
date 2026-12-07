@@ -303,6 +303,9 @@ def _serialize_module(m):
         'audience': m.audience,
         'expectations': m.expectations or [],
         'span': m.span,
+        'span_amount': float(m.span_amount) if m.span_amount is not None else None,
+        'span_unit': m.span_unit,
+        'label_word': m.label_word,
         'effort_hours': float(m.effort_hours) if m.effort_hours is not None else None,
         'content_pointer': m.content_pointer,
     }
@@ -315,6 +318,8 @@ def _apply_module_fields(module, data):
             value = data[field]
             setattr(module, field, (str(value).strip() if value is not None else None) or (
                 '' if field == 'title' else None))
+            if field == 'span':
+                module.sync_span_parts()
     if 'expectations' in data:
         exp = data['expectations']
         if exp is None:

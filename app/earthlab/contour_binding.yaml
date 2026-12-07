@@ -88,8 +88,13 @@ module:
       course: parent link
       order_index: position follows the order of the blocks
       library_id: loose Stackroom Library reference
+      span_amount: the Shape's span {amount, unit} in columns, parsed from the span text at ingest (ADR §8)
+      span_unit: as span_amount
       created_at: audit
       updated_at: audit
       deleted_at: soft delete
     api:
+      span_amount: as the model column span_amount
+      span_unit: as the model column span_unit
+      label_word: derived display word (Week when one week, else Module), not stored
       order_index: position

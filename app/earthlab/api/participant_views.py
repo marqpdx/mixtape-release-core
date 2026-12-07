@@ -115,6 +115,9 @@ def _serialize_learner_module(m, progress, lessons=()):
         'audience': m.audience,
         'expectations': m.expectations or [],
         'span': m.span,
+        'span_amount': float(m.span_amount) if m.span_amount is not None else None,
+        'span_unit': m.span_unit,
+        'label_word': m.label_word,
         'effort_hours': float(m.effort_hours) if m.effort_hours is not None else None,
         # content_pointer is an authoring reference (it can name canon a learner cannot open): not returned.
         'status': progress.status if progress else ProgressStatus.NOT_STARTED,
