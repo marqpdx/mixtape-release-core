@@ -118,6 +118,31 @@ class CohortForumAccessTests(_CohortForumBase):
         self.assertEqual(self._client(self.outsider).get("/api/threadworks/open-forum").status_code, 200)
 
 
+class CohortForumStackroomTests(_CohortForumBase):
+    """A Cohort Forum's posts are not ingested into any library (zz/spike-group-knowledge-corpus.md)."""
+
+    def _ingest(self, discussion, **kw):
+        from unittest import mock
+        from inkwell import stackroom_integration_service as svc
+        with mock.patch.object(svc, "ingest_text", return_value={"hash_sha256": "h"}) as ingest, \
+             mock.patch("inkwell.stackroom_adapters.threadworks_discussion.get_or_create_group_library",
+                        return_value="00000000-0000-0000-0000-000000000001"):
+            svc.ingest_object(discussion, reason="test", **kw)
+        return ingest
+
+    def test_cohort_forum_discussion_is_not_ingested_even_when_forced(self):
+        self.assertFalse(self._ingest(self.discussion).called)
+        self.assertFalse(self._ingest(self.discussion, force=True).called)
+
+    def test_group_forum_discussion_is_still_ingested(self):
+        gf = Forum(title="Open", slug="open-forum-s", visibility="public", submitted_by=self.user)
+        gf.set_sponsor(self.group)
+        gf.save()
+        d = Discussion.objects.create(forum=gf, title="Hi", created_by=self.user)
+        Post.objects.create(discussion=d, author=self.user, content="hello")
+        self.assertTrue(self._ingest(d).called)
+
+
 class CreateCohortForumTests(_SurfaceBase):
     def setUp(self):
         super().setUp()
