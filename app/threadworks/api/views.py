@@ -13,6 +13,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.auth import get_user_model
 from groups.models import Group
 from groups.permissions import canUserModerateGroupUser, isGroupMemberUser
+from ..sponsor_access import _cohort_ct, cohort_of, forum_for_request, can_view_cohort_forum  # noqa: F401
 
 CustomUser = get_user_model()
 
@@ -98,6 +99,12 @@ class ForumDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return Forum.objects.filter(is_archived=False)
 
+    def get_object(self):
+        # A Cohort's Forum is private to its Cohort; anyone else gets a 404 (threadworks/sponsor_access.py).
+        forum = forum_for_request(self.request, self.kwargs['forum_slug'])
+        self.check_object_permissions(self.request, forum)
+        return forum
+
     def perform_update(self, serializer):
         # Only creator or staff can update
         forum = self.get_object()
@@ -132,13 +139,13 @@ class DiscussionListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         forum_slug = self.kwargs['forum_slug']
-        forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        forum = forum_for_request(self.request, forum_slug)
         return forum.discussions.filter(is_deleted=False).order_by('-updated_at')
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
         forum_slug = self.kwargs['forum_slug']
-        context['forum'] = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        context['forum'] = forum_for_request(self.request, forum_slug)
         return context
 
     def perform_create(self, serializer):
@@ -160,7 +167,7 @@ class DiscussionDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self):
         forum_slug = self.kwargs['forum_slug']
-        forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        forum = forum_for_request(self.request, forum_slug)
         return forum.discussions.filter(is_deleted=False)
 
     def retrieve(self, request, *args, **kwargs):
@@ -208,7 +215,7 @@ class PostListCreateView(generics.ListCreateAPIView):
         forum_slug = self.kwargs['forum_slug']
         discussion_slug = self.kwargs['discussion_slug']
 
-        forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        forum = forum_for_request(self.request, forum_slug)
         discussion = get_object_or_404(
             forum.discussions.all(),
             slug=discussion_slug,
@@ -221,7 +228,7 @@ class PostListCreateView(generics.ListCreateAPIView):
         forum_slug = self.kwargs['forum_slug']
         discussion_slug = self.kwargs['discussion_slug']
 
-        forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        forum = forum_for_request(self.request, forum_slug)
         discussion = get_object_or_404(
             forum.discussions.all(),
             slug=discussion_slug,
@@ -261,7 +268,7 @@ class PostDetailView(generics.RetrieveUpdateDestroyAPIView):
         forum_slug = self.kwargs['forum_slug']
         discussion_slug = self.kwargs['discussion_slug']
 
-        forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        forum = forum_for_request(self.request, forum_slug)
         discussion = get_object_or_404(
             forum.discussions.all(),
             slug=discussion_slug,
@@ -318,7 +325,7 @@ def lock_discussion(request, forum_slug, discussion_slug):
     if not request.user.is_staff:
         raise permissions.PermissionDenied("Only staff can lock discussions.")
 
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(
         forum.discussions.all(),
         slug=discussion_slug,
@@ -341,7 +348,7 @@ def pin_discussion(request, forum_slug, discussion_slug):
     if not request.user.is_staff:
         raise permissions.PermissionDenied("Only staff can pin discussions.")
 
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(
         forum.discussions.all(),
         slug=discussion_slug,
@@ -393,7 +400,7 @@ def search_forum(request, forum_slug):
     if not query:
         return Response({'results': [], 'query': query, 'total_results': 0})
 
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
 
     # Search discussions by title and posts by content
     discussions = forum.discussions.filter(
@@ -428,7 +435,7 @@ def search_discussion(request, forum_slug, discussion_slug):
     if not query:
         return Response({'results': [], 'query': query, 'total_results': 0})
 
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(
         forum.discussions.all(),
         slug=discussion_slug,
@@ -457,7 +464,7 @@ def search_discussion(request, forum_slug, discussion_slug):
 @permission_classes([permissions.IsAuthenticated])
 def forum_participants(request, forum_slug):
     """Get recent participants in a forum"""
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     participants = forum.recent_participants
 
     serializer = ParticipantSerializer(
@@ -477,7 +484,7 @@ def forum_participants(request, forum_slug):
 @permission_classes([permissions.IsAuthenticated])
 def mark_discussion_viewed(request, forum_slug, discussion_slug):
     """Mark a discussion as viewed"""
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(
         forum.discussions.all(),
         slug=discussion_slug,
@@ -568,15 +575,20 @@ def user_forum_activity(request, user_id):
     user = get_object_or_404(User, id=user_id)
 
     # Get recent posts
+    cohort_ct = _cohort_ct()
     recent_posts = Post.objects.filter(
         author=user,
         is_deleted=False
+    ).exclude(
+        discussion__forum__sponsor_content_type=cohort_ct,   # Cohort Forums are private to the Cohort
     ).select_related('discussion', 'discussion__forum').order_by('-created_at')[:10]
 
     # Get recent discussions created by user
     recent_discussions = Discussion.objects.filter(
         created_by=user,
         is_deleted=False
+    ).exclude(
+        forum__sponsor_content_type=cohort_ct,
     ).select_related('forum').order_by('-created_at')[:10]
 
     return Response({
@@ -600,7 +612,7 @@ def user_forum_activity(request, user_id):
 class _FeedPostForumMixin:
     """Shared forum lookup for site-wide FeedPost views."""
     def _get_forum(self):
-        return get_object_or_404(Forum, slug=self.kwargs['forum_slug'], is_archived=False)
+        return forum_for_request(self.request, self.kwargs['forum_slug'])
 
     def _get_feed_post(self):
         forum = self._get_forum()
@@ -764,7 +776,7 @@ class ForumFeedView(generics.GenericAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get(self, request, forum_slug):
-        forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+        forum = forum_for_request(request, forum_slug)
         return self._build_feed(request, forum)
 
     def _build_feed(self, request, forum):
@@ -813,7 +825,7 @@ class ForumFeedView(generics.GenericAPIView):
 @permission_classes([permissions.IsAuthenticated])
 def approve_discussion_summary(request, forum_slug, discussion_slug):
     """Promote summary_pending → summary and fire a score event."""
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(forum.discussions.all(), slug=discussion_slug, is_deleted=False)
 
     if not request.user.is_staff:
@@ -837,7 +849,7 @@ def approve_discussion_summary(request, forum_slug, discussion_slug):
 @permission_classes([permissions.IsAuthenticated])
 def dismiss_discussion_summary(request, forum_slug, discussion_slug):
     """Discard summary_pending without promoting it."""
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(forum.discussions.all(), slug=discussion_slug, is_deleted=False)
 
     if not request.user.is_staff:
@@ -1358,7 +1370,7 @@ def resolve_discussion(request, forum_slug, discussion_slug):
     if not request.user.is_staff:
         raise permissions.PermissionDenied("Only staff can mark discussions as resolved.")
 
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(forum.discussions.all(), slug=discussion_slug, is_deleted=False)
 
     post_id = request.data.get('post_id')
@@ -1379,7 +1391,7 @@ def unresolve_discussion(request, forum_slug, discussion_slug):
     if not request.user.is_staff:
         raise permissions.PermissionDenied("Only staff can unmark discussions as resolved.")
 
-    forum = get_object_or_404(Forum, slug=forum_slug, is_archived=False)
+    forum = forum_for_request(request, forum_slug)
     discussion = get_object_or_404(forum.discussions.all(), slug=discussion_slug, is_deleted=False)
 
     discussion.resolution_post = None

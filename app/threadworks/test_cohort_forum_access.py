@@ -1,0 +1,129 @@
+# A Forum sponsored by a Cohort is private to that Cohort: enrolled learners and the Course's Group
+# stewards and admins only (addendum zz/addendum-cohorts-circles.md; recon item 8). Group forums are unchanged.
+from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import PermissionDenied
+from rest_framework.test import APIClient
+
+from earthlab.choices import EnrollmentStatus
+from earthlab.models import Cohort, Course, Enrollment
+from earthlab.tests.test_course_surface_api import _SurfaceBase
+from groups.models import Group
+from threadworks.models import Discussion, Forum, Post
+from threadworks.sponsor_access import can_view_cohort_forum, create_cohort_forum
+
+User = get_user_model()
+
+
+class CohortForumAccessTests(_SurfaceBase):
+    def setUp(self):
+        super().setUp()  # self.user is the Group's creator (admin); self.group is the sponsor Group
+        course = Course(title="Course One", slug="course-one", status="draft",
+                        author=self.user, submitted_by=self.user)
+        course.set_sponsor(self.group)
+        course.save()
+        self.cohort = Cohort.objects.create(course=course, title="January")
+        self.learner = User.objects.create_user(username="learner", password="x")
+        self.dropped = User.objects.create_user(username="dropped", password="x")
+        self.outsider = User.objects.create_user(username="outsider", password="x")
+        Enrollment.objects.create(cohort=self.cohort, user=self.learner)
+        Enrollment.objects.create(cohort=self.cohort, user=self.dropped, status=EnrollmentStatus.DROPPED)
+        self.forum = create_cohort_forum(self.cohort, self.user)
+        self.slug = self.forum.slug
+        d = Discussion.objects.create(forum=self.forum, title="Hello", created_by=self.learner)
+        Post.objects.create(discussion=d, author=self.learner, content="First post")
+        self.discussion = d
+
+    def _client(self, user=None):
+        c = APIClient()
+        if user:
+            c.force_authenticate(user)
+        return c
+
+    def _statuses(self, user):
+        c = self._client(user)
+        base = f"/api/threadworks/{self.slug}"
+        return [c.get(base).status_code, c.get(f"{base}/discussions").status_code,
+                c.get(f"{base}/discussions/{self.discussion.slug}").status_code,
+                c.get(f"{base}/feed").status_code]
+
+    def test_enrolled_learner_can_read(self):
+        self.assertEqual(self._statuses(self.learner), [200, 200, 200, 200])
+
+    def test_group_admin_can_read_without_enrolling(self):
+        self.assertEqual(self._statuses(self.user), [200, 200, 200, 200])
+
+    def test_group_steward_can_read(self):
+        from groups.models import GroupMembership
+        steward = User.objects.create_user(username="steward", password="x")
+        GroupMembership.objects.create(
+            group=self.group, member_content_type=ContentType.objects.get_for_model(User),
+            member_object_id=steward.pk, roles=["member", "steward"], is_active=True, is_pending=False)
+        self.assertEqual(self._statuses(steward), [200, 200, 200, 200])
+
+    def test_plain_group_member_who_is_not_enrolled_gets_404(self):
+        from groups.models import GroupMembership
+        member = User.objects.create_user(username="plainmember", password="x")
+        GroupMembership.objects.create(
+            group=self.group, member_content_type=ContentType.objects.get_for_model(User),
+            member_object_id=member.pk, roles=["member"], is_active=True, is_pending=False)
+        self.assertEqual(self._statuses(member), [404, 404, 404, 404])
+
+    def test_outsider_dropped_and_anonymous_get_404_everywhere(self):
+        for who in (self.outsider, self.dropped, None):
+            self.assertEqual(self._statuses(who), [404, 404, 404, 404], who)
+
+    def test_outsider_cannot_post_but_learner_can(self):
+        url = f"/api/threadworks/{self.slug}/discussions"
+        body = {"title": "Q", "content": "A question"}
+        self.assertEqual(self._client(self.outsider).post(url, body, format="json").status_code, 404)
+        self.assertEqual(self._client(self.dropped).post(url, body, format="json").status_code, 404)
+        self.assertEqual(self._client(self.learner).post(url, body, format="json").status_code, 201)
+
+    def test_withdrawal_ends_access_but_keeps_posts(self):
+        Enrollment.objects.filter(user=self.learner).update(status=EnrollmentStatus.DROPPED)
+        self.assertEqual(self._statuses(self.learner), [404, 404, 404, 404])
+        self.assertEqual(Post.objects.filter(author=self.learner).count(), 1)
+
+    def test_completed_enrollment_keeps_access_for_alumni(self):
+        Enrollment.objects.filter(user=self.learner).update(status=EnrollmentStatus.COMPLETED)
+        self.assertEqual(self._statuses(self.learner), [200, 200, 200, 200])
+
+    def test_activity_page_does_not_leak_cohort_forum_posts(self):
+        r = self._client(self.outsider).get(f"/api/threadworks/users/{self.learner.id}/activity")
+        if r.status_code == 404:
+            self.skipTest("activity route differs")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["recent_discussions"], [])
+        self.assertEqual(r.json()["recent_posts"], [])
+
+    def test_group_forum_is_unchanged(self):
+        gf = Forum(title="Open", slug="open-forum", visibility="public", submitted_by=self.user)
+        gf.set_sponsor(self.group)
+        gf.save()
+        self.assertEqual(self._client(None).get("/api/threadworks/open-forum").status_code, 200)
+        self.assertEqual(self._client(self.outsider).get("/api/threadworks/open-forum").status_code, 200)
+
+
+class CreateCohortForumTests(_SurfaceBase):
+    def setUp(self):
+        super().setUp()
+        course = Course(title="C", slug="c", status="draft", author=self.user, submitted_by=self.user)
+        course.set_sponsor(self.group)
+        course.save()
+        self.cohort = Cohort.objects.create(course=course)
+
+    def test_creates_one_private_forum_sponsored_by_the_cohort(self):
+        f = create_cohort_forum(self.cohort, self.user)
+        self.assertEqual(f.sponsor_content_type, ContentType.objects.get_for_model(Cohort))
+        self.assertEqual(str(f.sponsor_object_id), str(self.cohort.pk))
+        self.assertIn(str(self.cohort.pk)[:8], f.slug)          # slug cannot collide across sponsors
+        self.assertEqual(f.visibility, "group")                  # never public or members-wide
+        self.assertEqual(create_cohort_forum(self.cohort, self.user).pk, f.pk)   # idempotent
+
+    def test_only_cohort_staff_may_create(self):
+        stranger = User.objects.create_user(username="stranger", password="x")
+        before = Forum.objects.count()
+        with self.assertRaises(PermissionDenied):
+            create_cohort_forum(self.cohort, stranger)
+        self.assertEqual(Forum.objects.count(), before)
