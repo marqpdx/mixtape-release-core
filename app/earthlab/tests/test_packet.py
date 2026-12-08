@@ -140,3 +140,13 @@ class PacketTests(TestCase):
         self.api.force_authenticate(self.learner)
         with mock.patch("earthlab.api.packet_views.download_source_file", return_value=(b"x", {})):
             self.assertEqual(self.api.get(f"{self.base}/files/{fid}/download").status_code, 404)
+
+    def test_the_learner_page_and_the_steward_preview_both_carry_the_packet_list(self):
+        packet = packet_service.ensure_packet(self.course, self.steward)
+        self._item(packet, content_object_id=uuid.uuid4(), title="Week 1 handout.pdf", order_index=0)
+        self.api.force_authenticate(self.learner)
+        learn = self.api.get(f"/api/earthlab/packet-group/courses/craft/cohorts/{self.cohort.id}/learn").json()
+        self.assertEqual([i["title"] for i in learn["packet"]], ["Week 1 handout.pdf"])
+        self.api.force_authenticate(self.steward)
+        preview = self.api.get("/api/earthlab/packet-group/courses/craft/preview/learn").json()
+        self.assertEqual([i["title"] for i in preview["packet"]], ["Week 1 handout.pdf"])

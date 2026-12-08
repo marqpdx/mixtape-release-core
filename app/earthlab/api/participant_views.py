@@ -129,6 +129,14 @@ def _serialize_learner_module(m, progress, lessons=()):
     }
 
 
+def _packet_rows(course):
+    """The Course Packet's visible items, as the learner page lists them (empty when there is no Packet)."""
+    from earthlab import packet_service
+    from earthlab.api.packet_views import _serialize_item
+    packet = packet_service.get_packet(course)
+    return [_serialize_item(i) for i in packet_service.visible_items(packet)] if packet else []
+
+
 def learner_payload(group, course, modules, lessons, *, cohort=None, enrollment=None, progress=None, lesson_progress=None):
     """What a learner's course page shows, as a function of a course's tree (its modules and lessons).
 
@@ -157,6 +165,7 @@ def learner_payload(group, course, modules, lessons, *, cohort=None, enrollment=
                    if cohort else
                    {'id': None, 'title': 'Preview', 'status': None, 'start_date': None, 'end_date': None, 'forum_slug': None}),
         'enrollment': ({'id': str(enrollment.id), 'status': enrollment.status} if enrollment else None),
+        'packet': _packet_rows(course),
         'modules': items,
         'modules_total': len(items),
         'modules_completed': done,
