@@ -122,6 +122,30 @@ def _create_library(*, title: str, sponsor_type: str, sponsor_id) -> UUID:
 # Ingest
 # ---------------------------------------------------------------------------
 
+def _read_duplicate(resp, hash_sha256: str) -> dict:
+    try:
+        detail = resp.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    run_status = detail.get("run_status") if isinstance(detail, dict) else None
+    if run_status is None:
+        return {"hash_sha256": hash_sha256, "already_current": True}
+    if run_status == "success":
+        return {"hash_sha256": hash_sha256, "already_current": True, "source_file_id": detail.get("source_file_id")}
+    if run_status in ("pending", "running"):
+        return {
+            "hash_sha256": hash_sha256,
+            "run_id": detail.get("run_id"),
+            "source_file_id": detail.get("source_file_id"),
+            "status": run_status,
+        }
+    raise StackroomClientError(
+        f"Ingest rejected: the earlier ingest of this content ended {run_status}",
+        status_code=409,
+        body=resp.text,
+    )
+
+
 def ingest_text(
     *,
     library_id: UUID,
@@ -133,7 +157,11 @@ def ingest_text(
     """
     POST /libraries/{library_id}/ingest with inline text.
     Returns {source_file_id, run_id, status}.
-    409 (same hash already exists) is treated as success — content unchanged.
+    409 (same hash already exists) is "already current" only if the earlier run
+    succeeded. Stackroom's 409 detail says how it ended: a run still in flight comes
+    back like a fresh accept (run_id, status) so the caller follows it; a run that
+    failed raises. (Stackroom re-runs a failed duplicate itself, so that is rare.)
+    A 409 with no such detail, from an older Stackroom, is read as already current.
     artifact_type tags the Stackroom Artifact (retrieve can filter on it);
     omitted, Stackroom uses its default ("extracted_text").
     """
@@ -156,7 +184,7 @@ def ingest_text(
         timeout=30,
     )
     if resp.status_code == 409:
-        return {"hash_sha256": hash_sha256, "already_current": True}
+        return _read_duplicate(resp, hash_sha256)
     if resp.status_code not in (200, 201):
         raise StackroomClientError(
             f"Ingest failed: {resp.status_code} {resp.text}", status_code=resp.status_code

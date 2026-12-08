@@ -116,3 +116,49 @@ class AcceptedIsNotSyncedTests(_Base):
             again.reset_mock()
             tasks.confirm_ingest_task(sync_state_id="s", run_id="r", attempt=svc.CONFIRM_MAX_CHECKS - 1)
             again.assert_not_called()
+
+
+class DuplicateIngestTests(TestCase):
+    """409 means "already current" only when the earlier run succeeded (client.ingest_text)."""
+
+    def _post(self, status_code, json_body=None, text=""):
+        from stackroom_client import client
+        resp = mock.Mock(status_code=status_code, text=text)
+        resp.json.return_value = json_body if json_body is not None else {}
+        if json_body is None and not text:
+            resp.json.side_effect = ValueError("no json")
+        with mock.patch.object(client.requests, "post", return_value=resp), \
+             mock.patch.object(client, "_base_url", return_value="http://sr"), \
+             mock.patch.object(client, "_headers", return_value={}):
+            return client.ingest_text(library_id=LIB, source_path="p", filename="f", text="t")
+
+    def _dup(self, run_status):
+        return {"detail": {"message": "dup", "source_file_id": "sf-1", "run_id": "run-1",
+                           "run_status": run_status, "ingestion_status": "x"}}
+
+    def test_duplicate_of_a_successful_run_is_already_current(self):
+        self.assertTrue(self._post(409, self._dup("success"))["already_current"])
+
+    def test_duplicate_of_a_run_in_flight_is_followed_not_assumed_done(self):
+        out = self._post(409, self._dup("running"))
+        self.assertNotIn("already_current", out)
+        self.assertEqual((out["run_id"], out["source_file_id"]), ("run-1", "sf-1"))
+
+    def test_duplicate_of_a_failed_run_is_an_error(self):
+        with self.assertRaises(StackroomClientError) as err:
+            self._post(409, self._dup("failed"))
+        self.assertEqual(err.exception.status_code, 409)
+
+    def test_409_from_an_older_stackroom_keeps_its_old_meaning(self):
+        self.assertTrue(self._post(409, {"detail": "A file with this hash already exists"})["already_current"])
+        self.assertTrue(self._post(409)["already_current"])
+
+
+class RunEndedPartialTests(_Base):
+    def test_a_partial_run_settles_to_failed_not_waiting_forever(self):
+        run_id = str(uuid4())
+        state = self._ingest({"hash_sha256": "h1", "run_id": run_id})
+        with mock.patch.object(svc, "get_ingest_run", return_value={"status": "partial"}):
+            self.assertEqual(svc.confirm_ingest(state.pk, run_id), "failed")
+        state.refresh_from_db()
+        self.assertEqual(state.last_error, "pipeline ended partial")

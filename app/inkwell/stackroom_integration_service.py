@@ -184,9 +184,9 @@ def confirm_ingest(sync_state_id, run_id) -> str:
             "status", "last_ingested_at", "last_synced_hash", "last_error", "metadata", "updated_at",
         ])
         return "synced"
-    if status == "failed":
+    if status not in ("pending", "running"):  # failed, or partial: it will not get better by waiting
         errors = run.get("errors") or []
-        reason = "; ".join(f"{e.get('code', 'ERROR')}: {e.get('detail', '')}" for e in errors) or "pipeline failed"
+        reason = "; ".join(f"{e.get('code', 'ERROR')}: {e.get('detail', '')}" for e in errors) or f"pipeline ended {status}"
         sync_state.status = StackroomSyncState.STATUS_FAILED
         sync_state.last_error = reason[:2000]
         sync_state.save(update_fields=["status", "last_error", "updated_at"])
