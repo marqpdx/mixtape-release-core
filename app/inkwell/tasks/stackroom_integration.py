@@ -33,6 +33,27 @@ def ingest_object_task(self, *, content_type_id: int, object_id: str, reason: st
         raise self.retry(exc=exc, countdown=2 ** self.request.retries)
 
 
+@shared_task
+def confirm_ingest_task(*, sync_state_id: str, run_id: str, attempt: int = 0):
+    """Ask Stackroom whether an accepted ingest finished; re-queue itself, bounded, until it says."""
+    from inkwell.stackroom_integration_service import CONFIRM_MAX_CHECKS, confirm_delay, confirm_ingest
+
+    outcome = confirm_ingest(sync_state_id, run_id)
+    if outcome == "waiting":
+        if attempt + 1 < CONFIRM_MAX_CHECKS:
+            confirm_ingest_task.apply_async(
+                kwargs={"sync_state_id": sync_state_id, "run_id": run_id, "attempt": attempt + 1},
+                countdown=confirm_delay(attempt + 1),
+                queue="commons",
+            )
+        else:
+            # Left pending on purpose: pending is re-sent on the next save, and a duplicate
+            # of a run that did finish settles as already current.
+            logger.warning("Stackroom run %s still unsettled after %d checks: sync_state %s",
+                           run_id, CONFIRM_MAX_CHECKS, sync_state_id)
+    return {"status": outcome, "sync_state_id": sync_state_id}
+
+
 @shared_task(bind=True, max_retries=3, default_retry_delay=15)
 def deactivate_object_task(self, *, content_type_id: int, object_id: str, reason: str):
     try:

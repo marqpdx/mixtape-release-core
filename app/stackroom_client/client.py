@@ -166,6 +166,30 @@ def ingest_text(
     return data
 
 
+def get_ingest_run(*, library_id: UUID, run_id: UUID | str) -> dict:
+    """
+    GET /libraries/{library_id}/ingest/{run_id}
+    Returns the run: status (pending | running | success | failed), errors,
+    chunks_indexed, finished_at. ingest_text only means Stackroom accepted the
+    work; this is how the caller learns whether the pipeline finished.
+    """
+    try:
+        resp = requests.get(
+            f"{_base_url()}/libraries/{library_id}/ingest/{run_id}",
+            headers=_headers(),
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise StackroomClientError(f"Stackroom unreachable: {exc}", status_code=502) from exc
+    if resp.status_code != 200:
+        raise StackroomClientError(
+            f"Ingest run lookup failed: {resp.status_code}",
+            status_code=resp.status_code,
+            body=resp.text,
+        )
+    return resp.json()
+
+
 # ---------------------------------------------------------------------------
 # Retrieve
 # ---------------------------------------------------------------------------
