@@ -14,6 +14,8 @@ urlpatterns = [
          participant_views.cohort_lesson),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/lessons/<slug:lesson_slug>/progress',
          participant_views.set_lesson_progress),
+    # Steward: the course as a learner sees it (no enrolment, no progress)
+    path('<slug:group_slug>/courses/<slug:course_slug>/preview/learn', participant_views.course_preview_learn),
     # Steward: who is in a cohort
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/enrollments',
          steward_views.cohort_enrollments),

@@ -6,6 +6,7 @@
 # alumnus and keeps reading), and never returns an unpublished course.
 
 from django.contrib.contenttypes.models import ContentType
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
@@ -128,36 +129,76 @@ def _serialize_learner_module(m, progress, lessons=()):
     }
 
 
-@api_view(['GET'])
-@permission_classes([IsAuthenticated])
-def cohort_learn(request, group_slug, course_slug, cohort_id):
-    """GET /api/earthlab/{group}/courses/{course}/cohorts/{cohort}/learn — the learner's cohort page."""
-    group, course, cohort, enrollment = _learner_enrollment(request.user, group_slug, course_slug, cohort_id)
-    modules, lessons = _course_lessons(course)
-    progress = {p.module_id: p for p in ModuleProgress.objects.filter(enrollment=enrollment)}
-    lesson_progress = _lesson_progress_map(enrollment)
+def learner_payload(group, course, modules, lessons, *, cohort=None, enrollment=None, progress=None, lesson_progress=None):
+    """What a learner's course page shows, as a function of a course's tree (its modules and lessons).
+
+    The tree comes from live rows today (cohort_learn and the steward preview); an Edition's snapshot
+    will feed the same function later (puddlejump zz/plan-course-edit-preview-surface-2026-12-08.md, 3.3).
+    With no enrolment there is no progress: every week reads not-started and nothing is written.
+    """
+    progress = progress or {}
+    lesson_progress = lesson_progress or {}
     by_module = {}
     for l in lessons:
         by_module.setdefault(l.module_id, []).append(_serialize_learner_lesson_row(l, lesson_progress.get(l.id)))
     items = [_serialize_learner_module(m, progress.get(m.id), by_module.get(m.id, ())) for m in modules]
     done = sum(1 for i in items if i['status'] == ProgressStatus.COMPLETED)
     next_module = next((i for i in items if i['status'] != ProgressStatus.COMPLETED), None)
-    forum = cohort_forum(cohort)   # None unless the steward opted this Cohort in to a Forum
-    return Response({
+    forum = cohort_forum(cohort) if cohort else None   # None unless the steward opted this Cohort in to a Forum
+    return {
         'group': {'slug': group.slug, 'title': group.title},
         'course': {'id': str(course.id), 'title': course.title, 'slug': course.slug,
                    'summary': course.summary, 'body': course.body,
                    'learning_objectives': course.learning_objectives,
                    'estimated_duration': course.estimated_duration},
-        'cohort': {'id': str(cohort.id), 'title': cohort.title, 'status': cohort.status,
-                'start_date': cohort.start_date, 'end_date': cohort.end_date,
-                'forum_slug': forum.slug if forum else None},
-        'enrollment': {'id': str(enrollment.id), 'status': enrollment.status},
+        'cohort': ({'id': str(cohort.id), 'title': cohort.title, 'status': cohort.status,
+                    'start_date': cohort.start_date, 'end_date': cohort.end_date,
+                    'forum_slug': forum.slug if forum else None}
+                   if cohort else
+                   {'id': None, 'title': 'Preview', 'status': None, 'start_date': None, 'end_date': None, 'forum_slug': None}),
+        'enrollment': ({'id': str(enrollment.id), 'status': enrollment.status} if enrollment else None),
         'modules': items,
         'modules_total': len(items),
         'modules_completed': done,
         'next_module_id': next_module['id'] if next_module else None,
-    })
+    }
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def cohort_learn(request, group_slug, course_slug, cohort_id):
+    """GET /api/earthlab/{group}/courses/{course}/cohorts/{cohort}/learn — the learner's cohort page."""
+    group, course, cohort, enrollment = _learner_enrollment(request.user, group_slug, course_slug, cohort_id)
+    modules, lessons = _course_lessons(course)
+    return Response(learner_payload(
+        group, course, modules, lessons, cohort=cohort, enrollment=enrollment,
+        progress={p.module_id: p for p in ModuleProgress.objects.filter(enrollment=enrollment)},
+        lesson_progress=_lesson_progress_map(enrollment),
+    ))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def course_preview_learn(request, group_slug, course_slug):
+    """GET /api/earthlab/{group}/courses/{course}/preview/learn — the course as a learner sees it, for a steward.
+
+    Steward-only (a plain member, or a non-member, gets the same 404 as a missing course). Works on a
+    draft or published course; needs no enrolment and has no progress. Only published lessons show, as
+    for learners; `preview.hidden_lessons` counts the ones a learner would not see yet.
+    """
+    from earthlab.api.views import _is_steward   # authoring helper; imported late to keep this module's imports light
+    group = get_object_or_404(Group, slug=group_slug)
+    if not _is_steward(request.user, group):
+        raise Http404
+    ct = ContentType.objects.get_for_model(Group)
+    course = get_object_or_404(
+        Course, slug=course_slug, sponsor_content_type=ct, sponsor_object_id=group.id, deleted_at__isnull=True,
+    )
+    modules, lessons = _course_lessons(course)
+    data = learner_payload(group, course, modules, lessons)
+    placed = Lesson.objects.filter(module__in=modules, deleted_at__isnull=True).count()
+    data['preview'] = {'course_status': course.status, 'hidden_lessons': placed - len(lessons)}
+    return Response(data)
 
 
 @api_view(['POST'])

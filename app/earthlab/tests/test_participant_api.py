@@ -291,3 +291,59 @@ class AdminSlugTests(TestCase):
             self.assertContains(change, "field-slug")
             listing = self.client.get(f"/admin/earthlab/{model}/")
             self.assertContains(listing, obj.slug)
+
+
+class StewardPreviewLearnTests(TestCase):
+    """GET …/courses/{course}/preview/learn: the course as a learner sees it, for a steward; no enrolment, no progress."""
+
+    def setUp(self):
+        User = get_user_model()
+        self.steward = User.objects.create_user(username="pv-steward", password="x")
+        self.member = User.objects.create_user(username="pv-member", password="x")
+        self.group = GroupService.create_group(
+            title="Preview Group", group_type=GroupType.COMMUNITY,
+            created_by=self.steward, slug="preview-group")
+        gct = ContentType.objects.get_for_model(Group)
+        # A DRAFT course: learners get a 404 for it, the steward's preview does not.
+        self.course = Course.objects.create(
+            title="Craft", slug="craft", summary="Four weeks.", status=CourseStatus.DRAFT,
+            sponsor_content_type=gct, sponsor_object_id=self.group.id)
+        self.m1 = Module.objects.create(course=self.course, title="Recognize", order_index=0, content_pointer="zz/secret.md")
+        self.m2 = Module.objects.create(course=self.course, title="Shape", order_index=1)
+        self.url = "/api/earthlab/preview-group/courses/craft/preview/learn"
+        self.api = APIClient()
+
+    def test_steward_sees_the_learner_shape_of_a_draft_course_without_progress(self):
+        self.api.force_authenticate(self.steward)
+        r = self.api.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual([m["title"] for m in d["modules"]], ["Recognize", "Shape"])
+        self.assertTrue(all(m["status"] == "not_started" for m in d["modules"]))
+        self.assertNotIn("content_pointer", d["modules"][0])
+        self.assertIsNone(d["enrollment"])
+        self.assertIsNone(d["cohort"]["id"])
+        self.assertEqual(d["next_module_id"], str(self.m1.id))
+        self.assertEqual(d["preview"], {"course_status": CourseStatus.DRAFT, "hidden_lessons": 0})
+
+    def test_preview_has_the_same_keys_as_the_learner_page(self):
+        cohort = Cohort.objects.create(course=self.course, title="Cohort One")
+        self.course.status = CourseStatus.PUBLISHED
+        self.course.save()
+        Enrollment.objects.create(cohort=cohort, user=self.member)
+        self.api.force_authenticate(self.member)
+        learner = self.api.get(f"/api/earthlab/preview-group/courses/craft/cohorts/{cohort.id}/learn").json()
+        self.api.force_authenticate(self.steward)
+        preview = self.api.get(self.url).json()
+        self.assertEqual(set(preview) - {"preview"}, set(learner))
+        self.assertEqual(set(preview["modules"][0]), set(learner["modules"][0]))
+
+    def test_a_plain_member_and_an_anonymous_caller_cannot_preview(self):
+        self.api.force_authenticate(self.member)
+        self.assertEqual(self.api.get(self.url).status_code, 404)
+        self.api.force_authenticate(None)
+        self.assertIn(self.api.get(self.url).status_code, (401, 403))
+
+    def test_unknown_course_is_a_404_for_the_steward(self):
+        self.api.force_authenticate(self.steward)
+        self.assertEqual(self.api.get("/api/earthlab/preview-group/courses/nope/preview/learn").status_code, 404)
