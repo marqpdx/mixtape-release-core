@@ -9,7 +9,7 @@ from earthlab.choices import EnrollmentStatus
 from earthlab.models import Cohort, Course, Enrollment
 from earthlab.tests.test_course_surface_api import _SurfaceBase
 from groups.models import Group
-from threadworks.models import Discussion, Forum, Post
+from threadworks.models import Discussion, FeedPost, Forum, Post
 from threadworks.sponsor_access import can_view_cohort_forum, create_cohort_forum
 
 User = get_user_model()
@@ -141,6 +141,50 @@ class CohortForumStackroomTests(_CohortForumBase):
         d = Discussion.objects.create(forum=gf, title="Hi", created_by=self.user)
         Post.objects.create(discussion=d, author=self.user, content="hello")
         self.assertTrue(self._ingest(d).called)
+
+
+    def test_group_forum_limited_to_specific_members_is_not_ingested(self):
+        gf = Forum(title="Few", slug="few-forum", visibility="group", audience_type="subset", submitted_by=self.user)
+        gf.set_sponsor(self.group)
+        gf.save()
+        d = Discussion.objects.create(forum=gf, title="Private", created_by=self.user)
+        Post.objects.create(discussion=d, author=self.user, content="only some of us")
+        self.assertFalse(self._ingest(d).called)
+        self.assertFalse(self._ingest(d, force=True).called)
+
+    def test_contained_circle_forum_is_not_ingested(self):
+        gf = Forum(title="Circle", slug="circle-forum", visibility="group", is_contained_circle=True,
+                   submitted_by=self.user)
+        gf.set_sponsor(self.group)
+        gf.save()
+        d = Discussion.objects.create(forum=gf, title="Inside", created_by=self.user)
+        Post.objects.create(discussion=d, author=self.user, content="circle only")
+        self.assertFalse(self._ingest(d, force=True).called)
+
+
+class FeedPostIngestTests(_CohortForumBase):
+    """FeedPosts are deliberately not enqueued: no adapter, so each save used to fail three times."""
+
+    def test_feed_post_and_its_posts_enqueue_nothing(self):
+        from unittest import mock
+        gf = Forum(title="Feed", slug="feed-forum", visibility="public", submitted_by=self.user)
+        gf.set_sponsor(self.group)
+        gf.save()
+        with mock.patch("inkwell.stackroom_enqueue.enqueue_stackroom_ingest") as ing, \
+             mock.patch("inkwell.stackroom_enqueue.enqueue_stackroom_deactivate") as deact:
+            fp = FeedPost.objects.create(forum=gf, author=self.user, kind="text", body_text="hi")
+            Post.objects.create(feed_post=fp, author=self.user, content="reply")
+            fp.is_deleted = True
+            fp.save()
+        self.assertFalse(ing.called)
+        self.assertFalse(deact.called)
+
+    def test_a_discussion_post_still_enqueues_its_discussion(self):
+        from unittest import mock
+        with mock.patch("inkwell.stackroom_enqueue.enqueue_stackroom_ingest") as ing:
+            Post.objects.create(discussion=self.discussion, author=self.learner, content="more")
+        reasons = [c.kwargs.get("reason") for c in ing.call_args_list]
+        self.assertIn("post_save", reasons)
 
 
 class CreateCohortForumTests(_SurfaceBase):

@@ -22,6 +22,14 @@ class ThreadworksDiscussionAdapter(BaseStackroomAdapter):
         ct = discussion.forum.sponsor_content_type
         return bool(ct and ct.app_label == "groups" and ct.model == "group")
 
+    @staticmethod
+    def _audience_is_whole_group(discussion: Discussion) -> bool:
+        # The Group's library is readable by every Group member, so a Forum may feed it only when
+        # its own audience is the whole Group. Read through the Forum, never copied onto the
+        # Discussion: a Forum limited to specific members, or a contained Circle, stays out.
+        forum = discussion.forum
+        return forum.audience_type == "all_members" and not forum.is_contained_circle
+
     def should_reingest(self, sync_state, discussion: Discussion, *, force: bool = False) -> bool:
         # Only a Group's Forums feed the Group's library. A Forum with another sponsor (a Cohort's
         # private Forum, a Course) is skipped on purpose: its privacy rule is not written, and
@@ -29,6 +37,10 @@ class ThreadworksDiscussionAdapter(BaseStackroomAdapter):
         # read them (zz/spike-group-knowledge-corpus.md). Even force does not override this.
         if not self._is_group_sponsored(discussion):
             logger.debug("Stackroom ingest skipped — Forum is not Group-sponsored: discussion %s", discussion.pk)
+            return False
+        if not self._audience_is_whole_group(discussion):
+            logger.debug("Stackroom ingest skipped — Forum audience is narrower than the Group: discussion %s",
+                         discussion.pk)
             return False
         return super().should_reingest(sync_state, discussion, force=force)
 
