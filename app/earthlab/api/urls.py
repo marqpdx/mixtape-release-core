@@ -1,6 +1,6 @@
 # earthlab/api/urls.py
 from django.urls import path
-from . import views, participant_views, steward_views
+from . import views, participant_views, steward_views, packet_views
 
 # parent: api/earthlab/
 
@@ -14,6 +14,13 @@ urlpatterns = [
          participant_views.cohort_lesson),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/lessons/<slug:lesson_slug>/progress',
          participant_views.set_lesson_progress),
+    # Course Packet (instructor handouts and syllabus): steward opens it; learners read it
+    path('<slug:group_slug>/courses/<slug:course_slug>/packet', packet_views.course_packet),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/packet', packet_views.cohort_packet),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/packet/documents/<uuid:piece_id>',
+         packet_views.cohort_packet_document),
+    path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/packet/files/<uuid:file_id>/download',
+         packet_views.cohort_packet_file_download),
     # Steward: the course as a learner sees it (no enrolment, no progress)
     path('<slug:group_slug>/courses/<slug:course_slug>/preview/learn', participant_views.course_preview_learn),
     # Steward: who is in a cohort
