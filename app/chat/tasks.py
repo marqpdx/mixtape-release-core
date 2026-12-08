@@ -10,6 +10,7 @@ from concord.services.whisper import transcribe_audio
 logger = logging.getLogger(__name__)
 
 socket_q = os.getenv("SHARED_RABBIT_CHAT_QUEUE", "mixtape_shared_rabbit_chat_queue")
+voice_event_q = f"{socket_q}_voice_events"
 
 
 @shared_task(
@@ -24,7 +25,7 @@ def transcribe_chat_message_task(self, message_id: str):
     Reuses the same whisper.cpp pipeline as seed transcription.
     After completion, emits 'transcript_ready' to the conversation room via RabbitMQ.
     """
-    from chat.models import ChatMessage
+    from chat.models import ChatMessage, TrustProfile
 
     try:
         message = ChatMessage.objects.select_related("audio_file", "conversation").get(
@@ -37,10 +38,15 @@ def transcribe_chat_message_task(self, message_id: str):
     if message.message_type != "voice":
         return {"status": "skipped", "reason": "not_voice"}
 
+    # Defense in depth: queued/stale tasks must never transcribe E2E audio.
+    if message.audio_iv or message.conversation.trust_profile != TrustProfile.STANDARD:
+        return {"status": "skipped", "reason": "encrypted_audio"}
+
     if not message.audio_file or not message.audio_file.file_path:
         message.transcript_status = "failed"
         message.transcript_error = "Missing audio file."
         message.save(update_fields=["transcript_status", "transcript_error", "updated_at"])
+        _emit_transcript_ready(message)
         return {"status": "failed", "reason": "missing_audio"}
 
     try:
@@ -74,9 +80,12 @@ def transcribe_chat_message_task(self, message_id: str):
         logger.error(
             "[chat] Transcription failed for message %s: %s", message_id, exc, exc_info=True
         )
-        message.transcript_status = "failed"
+        exhausted = self.request.retries >= self.max_retries
+        message.transcript_status = "failed" if exhausted else "pending"
         message.transcript_error = str(exc)
         message.save(update_fields=["transcript_status", "transcript_error", "updated_at"])
+        if exhausted:
+            _emit_transcript_ready(message)
         raise self.retry(exc=exc)
 
 
@@ -85,12 +94,12 @@ def transcribe_chat_message_task(self, message_id: str):
     max_retries=3,
     default_retry_delay=5,
     name="chat.tasks.emit_transcript_ready_task",
-    queue=socket_q,
+    queue=voice_event_q,
 )
 def emit_transcript_ready_task(self, event_data: dict):
     """
-    Publishes transcript_ready event to the RabbitMQ chat queue.
-    Consumed by Livewire which broadcasts to the conversation room.
+    Envelope task sent to the dedicated Livewire voice-event queue.
+    Livewire consumes the envelope; Celery workers must not execute this task.
     """
     try:
         logger.info(
@@ -111,8 +120,11 @@ def _emit_transcript_ready(message):
         "conversation_slug": message.conversation.slug,
         "message_id": str(message.id),
         "transcript": message.transcript_text or "",
+        "transcript_status": message.transcript_status,
     }
-    emit_transcript_ready_task.delay(event_data)
+    emit_transcript_ready_task.apply_async(
+        args=[event_data], queue=voice_event_q, routing_key=voice_event_q,
+    )
 
 
 def _min_referenced_key_version(messages_qs) -> int | None:

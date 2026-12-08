@@ -37,6 +37,9 @@ app.conf.task_queues = (
     # ---- Time-sensitive: event-driven tasks ----
     Queue(default_q, routing_key=default_q),
 
+    # Voice and transcript events are consumed only by Livewire, never a worker.
+    Queue(f"{default_q}_voice_events", routing_key=f"{default_q}_voice_events"),
+
     # ---- Push notifications: isolated so uvicorn/Livewire cannot consume them ----
     # Uvicorn consumes from default_q for real-time events; push tasks must live
     # on a separate queue that only the Celery default-worker knows about.
@@ -308,7 +311,7 @@ app.conf.task_routes = {
         "queue": "transcription", "routing_key": "transcription"
     },
     "chat.tasks.emit_transcript_ready_task": {
-        "queue": default_q, "routing_key": default_q
+        "queue": f"{default_q}_voice_events", "routing_key": f"{default_q}_voice_events"
     },
     "chat.tasks.enforce_retention_policies": {
         "queue": "polling", "routing_key": "polling"

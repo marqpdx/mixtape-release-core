@@ -67,3 +67,15 @@ def notify_socket_server(convo):
     # Send to Celery/RabbitMQ asynchronously
     notify_socket_server_task.delay(conversation_data)
     logger.debug(f"Queued conversation_created notification for: {convo.slug}")
+
+
+# Celery also consumes socket_q. Voice events must have an exclusive Livewire
+# destination, otherwise a Celery worker may execute the placeholder task and
+# acknowledge the event without ever broadcasting it.
+voice_event_q = f"{socket_q}_voice_events"
+
+
+def publish_voice_event(event_data):
+    return notify_socket_server_task.apply_async(
+        args=[event_data], queue=voice_event_q, routing_key=voice_event_q,
+    )

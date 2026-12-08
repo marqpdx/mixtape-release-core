@@ -489,7 +489,7 @@ def conversation_voice_upload(request, slug):
 
     if not audio_iv:
         from chat.tasks import transcribe_chat_message_task
-        transcribe_chat_message_task.delay(str(message.id))
+        transaction.on_commit(lambda: transcribe_chat_message_task.delay(str(message.id)))
 
     # Notify other participants via activity pipeline
     try:
@@ -507,7 +507,21 @@ def conversation_voice_upload(request, slug):
     except Exception:
         logger.exception("on_new_chat_message failed for voice message in conversation=%s", slug)
 
-    return Response(ChatMessageSerializer(message).data, status=status.HTTP_201_CREATED)
+    # Publish the saved message after commit, including its voice metadata.
+    # HTTP uploads bypass Livewire's send_message handler.
+    from utils.chat.notify_socket_server import publish_voice_event
+    message_data = ChatMessageSerializer(message).data
+    event_data = {
+        "event": "voice_message_created",
+        "conversation_slug": conversation.slug,
+        "conversation_title": conversation.title,
+        "participant_usernames": list(
+            conversation.participants.values_list("user__username", flat=True)
+        ),
+        "message": message_data,
+    }
+    transaction.on_commit(lambda: publish_voice_event(event_data))
+    return Response(message_data, status=status.HTTP_201_CREATED)
 
 
 from django.utils import timezone as tz
