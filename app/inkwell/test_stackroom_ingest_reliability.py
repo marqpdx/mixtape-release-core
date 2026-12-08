@@ -162,3 +162,27 @@ class RunEndedPartialTests(_Base):
             self.assertEqual(svc.confirm_ingest(state.pk, run_id), "failed")
         state.refresh_from_db()
         self.assertEqual(state.last_error, "pipeline ended partial")
+
+
+class RetrieveTests(TestCase):
+    """No results and "could not search" are different answers (client.retrieve)."""
+
+    def _retrieve(self, status_code, json_body=None):
+        from stackroom_client import client
+        resp = mock.Mock(status_code=status_code, text="")
+        resp.json.return_value = json_body or {}
+        with mock.patch.object(client.requests, "post", return_value=resp), \
+             mock.patch.object(client, "_base_url", return_value="http://sr"), \
+             mock.patch.object(client, "_headers", return_value={}):
+            return client.retrieve(query="q", library_id=LIB)
+
+    def test_a_search_that_found_nothing_is_an_empty_list(self):
+        self.assertEqual(self._retrieve(200, {"results": []}), [])
+
+    def test_a_400_raises_with_stackrooms_reason(self):
+        from stackroom_client import StackroomRetrievalUnavailable
+        for code in ("no_embeddings", "indexing_in_progress", "model_not_found"):
+            with self.assertRaises(StackroomRetrievalUnavailable) as err:
+                self._retrieve(400, {"detail": code})
+            self.assertEqual(err.exception.code, code)
+            self.assertIsInstance(err.exception, StackroomClientError)  # existing handlers still catch it

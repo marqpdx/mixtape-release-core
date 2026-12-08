@@ -36,6 +36,18 @@ class StackroomClientError(RuntimeError):
         self.body = body
 
 
+class StackroomRetrievalUnavailable(StackroomClientError):
+    """
+    Stackroom could not answer a retrieval: it answered 400 with a reason in `code`
+    (no_embeddings, indexing_in_progress, model_not_found). That is not "no results",
+    and a caller must not show it as such.
+    """
+
+    def __init__(self, code: str, *, body: str = ""):
+        super().__init__(f"Stackroom cannot retrieve yet: {code}", status_code=400, body=body)
+        self.code = code
+
+
 def base_url() -> str:
     return getattr(settings, "STACKROOM_BASE_URL", "http://127.0.0.1:8012").rstrip("/")
 
@@ -234,8 +246,10 @@ def retrieve(
 
     Returns a list of result dicts with keys:
         text, score, artifact_type, artifact_id, source_file_id
-    A 400 from Stackroom (no_embeddings / indexing_in_progress) is an empty
-    result, not an error. Raises StackroomClientError on any other failure.
+    An empty list means the search ran and found nothing. A 400 from Stackroom
+    (no_embeddings, indexing_in_progress, model_not_found) means it could not search,
+    and raises StackroomRetrievalUnavailable (a StackroomClientError) carrying `code`.
+    Raises StackroomClientError on any other failure.
     """
     payload: dict = {
         "query": query,
@@ -258,7 +272,11 @@ def retrieve(
         raise StackroomClientError(f"Stackroom unreachable: {exc}", status_code=502) from exc
 
     if response.status_code == 400:
-        return []
+        try:
+            code = str(response.json().get("detail") or "unknown")
+        except (ValueError, AttributeError):
+            code = "unknown"
+        raise StackroomRetrievalUnavailable(code, body=response.text)
     if response.status_code != 200:
         raise StackroomClientError(
             "Stackroom error",

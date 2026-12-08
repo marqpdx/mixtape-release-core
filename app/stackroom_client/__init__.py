@@ -2,6 +2,7 @@
 
 from .client import (  # noqa: F401
     StackroomClientError,
+    StackroomRetrievalUnavailable,
     base_url,
     delete_source_file,
     download_source_file,
