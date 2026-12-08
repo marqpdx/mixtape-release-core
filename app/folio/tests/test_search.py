@@ -68,12 +68,18 @@ class FolioNoteSearchTests(TestCase):
         self.assertEqual(adapter.artifact_type, "folio_note")
         self.assertEqual(adapter.build_text(note), "Jode's grandmother keeps the lighthouse key.")
 
-        with patch("inkwell.stackroom_integration_service.ingest_text") as ingest_text:
-            ingest_text.return_value = {"source_file_id": str(uuid.uuid4()), "hash_sha256": "h"}
+        with patch("inkwell.stackroom_integration_service.ingest_text") as ingest_text, patch(
+            "inkwell.tasks.stackroom_integration.confirm_ingest_task.apply_async"
+        ) as confirm:
+            ingest_text.return_value = {
+                "source_file_id": str(uuid.uuid4()), "run_id": str(uuid.uuid4()), "hash_sha256": "h",
+            }
             sync_state = ingest_object(note, reason="test")
         self.assertEqual(ingest_text.call_args.kwargs["artifact_type"], "folio_note")
         self.assertEqual(ingest_text.call_args.kwargs["library_id"], self.user.stackroom_library_id)
-        self.assertEqual(sync_state.status, StackroomSyncState.STATUS_SYNCED)
+        # Accepted is not synced: the filing settles when the Stackroom run reports.
+        self.assertEqual(sync_state.status, StackroomSyncState.STATUS_PENDING)
+        confirm.assert_called_once()
 
     def test_text_capture_enqueues_stackroom_ingest(self):
         with patch("folio.api.views.tend_folio_note_task.delay"), patch(
