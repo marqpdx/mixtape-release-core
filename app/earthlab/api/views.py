@@ -173,20 +173,32 @@ def list_or_create_courses(request, group_slug):
 def import_course(request, group_slug):
     """
     POST /api/earthlab/{group_slug}/courses/import — read a scaffold and show the plan; with
-    {"apply": true}, create the draft Course and its Modules.
-    Body: {"markdown": "<scaffold text>", "apply": false}
+    {"apply": true}, create the draft Course, its Modules and (from a lean bundle) its Lessons.
+    Body, one of:
+      {"markdown": "<scaffold text>", "apply": false}              the YAML scaffold
+      {"files": {"course-x.md": "...", "module-y.md": "...", "lesson-z.md": "..."}, "apply": false}
+                                                                   a lean bundle (earthlab/lean_bundle.py);
+                                                                   the sponsor is this group, the steward you
     Preview writes nothing. Apply refuses a red plan, a sponsor other than this group, and a
     course that already exists (delete it first to reimport).
     """
     from pathlib import Path
     from earthlab.provisioning import (
         ApplyRefused, Finding, RED, apply_plan, build_plan, parse_scaffold_text, plan_to_dict,
+        scaffold_from_bundle,
     )
     group, _ = _group_and_ct(group_slug)
-    text = request.data.get('markdown')
-    if not isinstance(text, str) or not text.strip():
-        return Response({'error': 'markdown is required'}, status=400)
-    scaffold = parse_scaffold_text(text, Path('/nonexistent') / 'import.md')
+    files = request.data.get('files')
+    if files is not None:
+        if (not isinstance(files, dict) or not files
+                or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items())):
+            return Response({'error': 'files must be an object of {filename: markdown text}'}, status=400)
+        scaffold = scaffold_from_bundle(files, sponsor_slug=group.slug)
+    else:
+        text = request.data.get('markdown')
+        if not isinstance(text, str) or not text.strip():
+            return Response({'error': 'markdown (or files) is required'}, status=400)
+        scaffold = parse_scaffold_text(text, Path('/nonexistent') / 'import.md')
     plan = build_plan(scaffold, submitter_username=request.user.username, check_pointers=False)
     if plan.group is not None and plan.group.id != group.id:
         plan.findings.append(Finding(RED, 'sponsor', f"the scaffold names group:{plan.group.slug}, not this group"))
@@ -206,6 +218,7 @@ def import_course(request, group_slug):
         pass
     data['course'] = _serialize_course(result['course'])
     data['modules_created'] = result['modules']
+    data['lessons_created'] = result['lessons']
     data['not_applied'] = result['skipped']
     return Response(data, status=201)
 

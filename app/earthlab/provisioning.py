@@ -83,6 +83,10 @@ class ModuleSpec:
     position: int
     fields: dict[str, Any]
     extras: dict[str, Any]
+    # Set only by a lean bundle (earthlab/lean_bundle.py): the module's id as written in the
+    # files, and its lessons (lean_bundle.LessonDraft). The YAML scaffold leaves both empty.
+    ref: str | None = None
+    lessons: list[Any] = field(default_factory=list)
 
 
 @dataclass
@@ -156,6 +160,35 @@ def parse_scaffold_text(text: str, path: str | Path) -> Scaffold:
         modules.append(ModuleSpec(m.group(1), m.group(2), index + 1, data, mextras))
 
     return Scaffold(path, header, extras, description, modules, findings)
+
+
+def scaffold_from_bundle(files: dict[str, str], *, sponsor_slug: str, label: str = "bundle") -> Scaffold:
+    """A Scaffold from a lean bundle ({filename: text}: one course file, module files, lesson
+    files; see earthlab/lean_bundle.py). The envelope the YAML scaffold spells out is supplied
+    by where the import happens: the sponsor is the group, the steward is the submitter, the
+    status is draft. Everything the files leave out then shows up in build_plan as the same
+    yellow findings the YAML scaffold gets, which is the list of questions for the interview."""
+    from earthlab import lean_bundle
+
+    bundle = lean_bundle.parse_bundle(
+        files,
+        course_keys=(COURSE_KEYS - {"shape", "sponsor", "steward", "status", "title", "description"}),
+        module_keys=MODULE_FIELDS,
+    )
+    findings = [Finding(level, where, message) for level, where, message in bundle.findings]
+    course = bundle.course
+    if course is None:
+        return Scaffold(Path(label), {}, {}, "", [], findings)
+
+    header: dict[str, Any] = {
+        "shape": "Course", "sponsor": f"group:{sponsor_slug}", "steward": "submitter",
+        "status": "draft", "title": course.title, **course.fields,
+    }
+    modules = [
+        ModuleSpec("Module", m.title, m.position, dict(m.fields), {}, ref=m.ref, lessons=list(m.lessons))
+        for m in course.modules
+    ]
+    return Scaffold(Path(label), header, {}, course.description, modules, findings)
 
 
 def _heading_anchors(doc: Path) -> set[str]:
@@ -302,11 +335,13 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
     # Existing course?
     title = h.get("title") or ""
     slug = slugify(title)
+    course_exists = False
     if group and title:
         from earthlab.models import Course
         gct = ContentType.objects.get_for_model(Group)
         found = Course.objects.filter(sponsor_content_type=gct, sponsor_object_id=group.id, slug=slug,
                                      deleted_at__isnull=True).first()
+        course_exists = found is not None
         if found and record_exists_ok:
             exists.append(f"Course '{title}' (slug {slug}, id {found.id}): this is the record being previewed")
         elif found:
@@ -369,6 +404,18 @@ def build_plan(scaffold: Scaffold, *, submitter_username: str | None = None,
                 if bad:
                     findings.append(Finding(bad.level, where, bad.message))
         creates.append(f"{spec.kind} #{spec.position}: {spec.title}")
+        for lesson in spec.lessons:
+            creates.append(f"  Lesson {spec.position}.{lesson.position}: {lesson.title} (slug {lesson.ref}), body -> Lesson.body and TipTap")
+            if group and not course_exists:
+                from earthlab.models import Lesson
+                # A lesson left behind by a deleted course does not count: apply sets it aside.
+                taken = Lesson.objects.filter(
+                    sponsor_content_type=ContentType.objects.get_for_model(Group),
+                    sponsor_object_id=group.id, slug=lesson.ref, deleted_at__isnull=True,
+                    module__course__deleted_at__isnull=True).first()
+                if taken:
+                    findings.append(Finding(RED, f"Lesson: {lesson.title}",
+                                            f"a lesson with slug '{lesson.ref}' already exists for this sponsor (in another course)"))
     if scaffold.description:
         creates.append("Course description (prose) -> Course.body")
 
@@ -485,18 +532,24 @@ def _span_text(value: Any) -> str | None:
 
 
 def apply_plan(plan: Plan, *, user) -> dict[str, Any]:
-    """Create the draft Course and its Modules from a confirmed plan, in one transaction.
+    """Create the draft Course, its Modules and (from a lean bundle) their Lessons from a confirmed
+    plan, in one transaction.
 
     Refuses a red plan and a course that already exists (delete the old one first to reimport).
     A module's `id`, when it is a free UUID, becomes the module's id, so identity survives a
-    delete-and-reimport. Not applied, and reported: lessons, cohort/gathering/delivery (cohort-level,
-    no Shape yet), fields with no column yet, extras."""
+    delete-and-reimport; a lean bundle's readable module id gives a UUID derived from it. Lessons
+    are created published (as import_module_lessons does): the draft Course is what keeps learners
+    out, and the steward preview shows published lessons only. Not applied, and reported:
+    cohort/gathering/delivery (cohort-level, no Shape yet), fields with no column yet, extras."""
     import uuid
     from decimal import Decimal, InvalidOperation
 
     from django.db import transaction
+    from django.utils import timezone
 
-    from earthlab.models import Course, Module
+    from earthlab.choices import LessonStatus
+    from earthlab.models import Course, Lesson, Module
+    from writing.importers.markdown_to_tiptap import markdown_to_tiptap
 
     if plan.state == RED:
         raise ApplyRefused("The plan is red; nothing was written.")
@@ -525,6 +578,7 @@ def apply_plan(plan: Plan, *, user) -> dict[str, Any]:
         course.set_sponsor(plan.group)
         course.save()
         made = 0
+        lessons_made = 0
         for spec in plan.scaffold.modules:
             if spec.kind != "Module":
                 continue
@@ -547,13 +601,34 @@ def apply_plan(plan: Plan, *, user) -> dict[str, Any]:
                 wanted = uuid.UUID(str(spec.fields.get("id")))
             except (ValueError, TypeError):
                 wanted = None
+            if wanted is None and spec.ref:
+                # A lean bundle names a module by a readable id; derive a stable UUID from it, so
+                # the same files imported again (after a delete) give the module the same id.
+                wanted = uuid.uuid5(uuid.NAMESPACE_URL, f"mixtape:{plan.group.slug}/{slugify(header['title'])}/{spec.ref}")
             if wanted and not Module.objects.filter(pk=wanted).exists():
                 data["id"] = wanted
             module = Module(**data)
             module.sync_span_parts()
             module.save()
             made += 1
-    return {"course": course, "modules": made, "skipped": skipped}
+            for lesson_spec in spec.lessons:
+                # A deleted course leaves its lessons behind, and a slug is unique per sponsor:
+                # set those aside (renamed, soft-deleted) so the same files can be imported again.
+                for old in Lesson.objects.filter(sponsor_content_type=course.sponsor_content_type,
+                                                 sponsor_object_id=course.sponsor_object_id, slug=lesson_spec.ref):
+                    Lesson.objects.filter(pk=old.pk).update(
+                        slug=f"{lesson_spec.ref[:40]}-{str(old.pk)[:8]}", slug_is_custom=True,
+                        deleted_at=old.deleted_at or timezone.now())
+                doc, _warnings = markdown_to_tiptap(lesson_spec.markdown)
+                lesson = Lesson(
+                    title=lesson_spec.title, slug=lesson_spec.ref, slug_is_custom=True,
+                    body=lesson_spec.markdown, tiptap_json=doc, status=LessonStatus.PUBLISHED,
+                    module=module, module_order=lesson_spec.position,
+                    author=plan.steward, submitted_by=plan.steward)
+                lesson.set_sponsor(plan.group)
+                lesson.save()
+                lessons_made += 1
+    return {"course": course, "modules": made, "lessons": lessons_made, "skipped": skipped}
 
 
 def plan_to_dict(plan: Plan) -> dict[str, Any]:
