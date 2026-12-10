@@ -42,6 +42,13 @@ export DJANGO_ENV="${DJANGO_ENV:-dev}"
 export DJANGO_SETTINGS_MODULE="${DJANGO_SETTINGS_MODULE:-mixtape.settings.dev}"
 export PYTHONPATH="${APP_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
+# Optional: run the worker from another folder. PYTHONPATH above is absolute, so imports still work.
+# The runtime worker uses it: the CLI it starts as a pool user inherits this folder, and the pool
+# user cannot enter your home folder (the fence the V0 check proved).
+if [[ -n "${CELERY_RUN_CWD:-}" ]]; then
+  cd "$CELERY_RUN_CWD"
+fi
+
 # --- CRITICAL: Force PyTorch CPU-only mode (prevents MPS crashes) ---
 export PYTORCH_ENABLE_MPS_FALLBACK=0
 export CUDA_VISIBLE_DEVICES=""
