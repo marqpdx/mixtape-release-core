@@ -302,6 +302,17 @@ def run_turn(entry_id: str) -> str:
         agent.provider_session_id = ""
         agent.seen_through = None
     cwd = dialogue_dir(dialogue)
+    # A Course interview Dialogue reads a copy of one folder (earthlab.interview_service); for every
+    # other Dialogue this finds no interview link and does nothing. CTO sign-off, 2026-12-09.
+    from earthlab import interview_service
+
+    try:
+        interview_service.prepare_workdir(dialogue, cwd)
+    except interview_service.InterviewError as exc:
+        logger.warning("[atrium] course interview folder not ready: %s", exc)
+        _fail_entry(reply, "failed")
+        _finish_action_run(action_run, ok=False, error={"code": "failed", "message": str(exc)})
+        return "failed"
     agent.working_directory = cwd
     agent.status = CloudAgentSessionStatus.RUNNING
     agent.last_used_at = timezone.now()
