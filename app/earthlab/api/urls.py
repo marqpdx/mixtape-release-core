@@ -1,6 +1,6 @@
 # earthlab/api/urls.py
 from django.urls import path
-from . import views, participant_views, steward_views, packet_views
+from . import views, participant_views, steward_views, packet_views, interview_views
 
 # parent: api/earthlab/
 
@@ -21,6 +21,8 @@ urlpatterns = [
          packet_views.cohort_packet_document),
     path('<slug:group_slug>/courses/<slug:course_slug>/cohorts/<uuid:cohort_id>/packet/files/<uuid:file_id>/download',
          packet_views.cohort_packet_file_download),
+    # Course interview (build plan D1): the steward finds or opens the Course's interview Dialogue
+    path('<slug:group_slug>/courses/<slug:course_slug>/interview', interview_views.course_interview),
     # Steward: the course as a learner sees it (no enrolment, no progress)
     path('<slug:group_slug>/courses/<slug:course_slug>/preview/learn', participant_views.course_preview_learn),
     # Steward: who is in a cohort

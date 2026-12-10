@@ -51,6 +51,12 @@ AI_PROVIDER = os.getenv("AI_PROVIDER", "anthropic")
 # under this root (default: <tmp>/atrium-dialogues), so the CLI can resume its session.
 ATRIUM_DIALOGUE_ROOT = os.getenv("ATRIUM_DIALOGUE_ROOT", "")
 
+# The Course interview (build plan unit D1; a bound experiment inside ST-2): off unless a Course's slug is
+# named here, comma-separated. One hard-wired folder is copied for the agent to read; see earthlab/interview_service.py.
+COURSE_INTERVIEW_COURSE_SLUGS = tuple(
+    s.strip() for s in os.getenv("COURSE_INTERVIEW_COURSE_SLUGS", "").split(",") if s.strip()
+)
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/

@@ -1,0 +1,149 @@
+# The Course interview's Dialogue (build plan unit D1): linked to a Course by a course_interview
+# Relationship, as the Packet is; its working folder is a hash-synced copy of one Puddlejump folder.
+# Synthetic data only; the Puddlejump folder is a temporary one. puddlejump
+# zz/build-plan-course-interview-in-mixtape-2026-12-09.md.
+import tempfile
+from pathlib import Path
+
+from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
+
+from atrium.models import Dialogue
+from earthlab import interview_service
+from earthlab.choices import CourseStatus
+from earthlab.models import Course
+from groups.models import Group
+from groups.models.dec_enums import GroupType
+from groups.services.groups import GroupService
+from relations.models import Relationship
+
+
+class InterviewTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.steward = User.objects.create_user(username="iv-steward", password="x")
+        self.outsider = User.objects.create_user(username="iv-outsider", password="x")
+        self.group = GroupService.create_group(
+            title="Interview Group", group_type=GroupType.COMMUNITY, created_by=self.steward, slug="interview-group")
+        gct = ContentType.objects.get_for_model(Group)
+        self.course = Course.objects.create(
+            title="Craft", slug="craft", status=CourseStatus.DRAFT,
+            sponsor_content_type=gct, sponsor_object_id=self.group.id)
+        self.other = Course.objects.create(
+            title="Other", slug="other", status=CourseStatus.DRAFT,
+            sponsor_content_type=gct, sponsor_object_id=self.group.id)
+        self.api = APIClient()
+        self.url = "/api/earthlab/interview-group/courses/craft/interview"
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.pj = Path(self.tmp.name)
+        self.src = self.pj / interview_service.SOURCE_DIR
+        (self.src / "lessons").mkdir(parents=True)
+        (self.src / "course-a.md").write_text("# A\n", encoding="utf-8")
+        (self.src / "lessons" / "lesson-b.md").write_text("# B\n", encoding="utf-8")
+        (self.src / "_lesson-c.md").write_text("# C\n", encoding="utf-8")
+        (self.src / "notes.txt").write_text("not markdown", encoding="utf-8")
+        rec = self.pj / interview_service.RECORD_FILE
+        rec.parent.mkdir(parents=True)
+        rec.write_text("the record\n", encoding="utf-8")
+        enabled = override_settings(COURSE_INTERVIEW_COURSE_SLUGS=("craft",), PUDDLEJUMP_PATH=str(self.pj))
+        enabled.enable()
+        self.addCleanup(enabled.disable)
+
+    # --- the service ---
+    def test_ensure_dialogue_creates_once_and_links_by_relationship(self):
+        self.assertIsNone(interview_service.get_dialogue(self.course))
+        a = interview_service.ensure_dialogue(self.course, self.steward)
+        b = interview_service.ensure_dialogue(self.course, self.steward)
+        self.assertEqual(a.id, b.id)
+        self.assertIsNone(a.initiative_id)
+        self.assertEqual(a.sponsor_object_id, self.group.id)
+        self.assertEqual(a.member.user_id, self.steward.id)
+        self.assertIn("record.md", a.session_context)
+        self.assertEqual(Relationship.objects.filter(relationship_type__slug="course_interview").count(), 1)
+        self.assertEqual(Dialogue.objects.count(), 1)
+        self.assertEqual(interview_service.course_for_dialogue(a).id, self.course.id)
+
+    def test_it_is_off_for_a_course_that_is_not_named(self):
+        with self.assertRaises(interview_service.InterviewError):
+            interview_service.ensure_dialogue(self.other, self.steward)
+        self.assertEqual(Dialogue.objects.count(), 0)
+
+    def test_it_is_off_by_default(self):
+        with override_settings(COURSE_INTERVIEW_COURSE_SLUGS=()):
+            with self.assertRaises(interview_service.InterviewError):
+                interview_service.ensure_dialogue(self.course, self.steward)
+
+    def test_another_dialogue_is_no_interview(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        plain = Dialogue.objects.create(member=d.member, title="plain")
+        self.assertIsNone(interview_service.course_for_dialogue(plain))
+        with tempfile.TemporaryDirectory() as cwd:
+            self.assertEqual(interview_service.prepare_workdir(plain, cwd), {})
+            self.assertEqual(list(Path(cwd).iterdir()), [])
+
+    # --- the working folder ---
+    def test_prepare_workdir_copies_markdown_and_the_record_and_nothing_else(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        with tempfile.TemporaryDirectory() as cwd:
+            out = interview_service.prepare_workdir(d, cwd)
+            names = sorted(str(p.relative_to(cwd)) for p in Path(cwd).rglob("*") if p.is_file())
+            self.assertEqual(names, ["record.md", "trial/_lesson-c.md", "trial/course-a.md", "trial/lessons/lesson-b.md"])
+            self.assertEqual(out, {"files": 4, "written": 4, "removed": 0})
+            self.assertEqual((Path(cwd) / "record.md").read_text(encoding="utf-8"), "the record\n")
+
+    def test_a_second_sync_writes_only_what_changed_and_drops_what_was_removed(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        with tempfile.TemporaryDirectory() as cwd:
+            interview_service.prepare_workdir(d, cwd)
+            self.assertEqual(interview_service.prepare_workdir(d, cwd)["written"], 0)
+            (self.src / "course-a.md").write_text("# A changed\n", encoding="utf-8")
+            (self.src / "lessons" / "lesson-b.md").unlink()
+            out = interview_service.prepare_workdir(d, cwd)
+            self.assertEqual((out["written"], out["removed"]), (1, 1))
+            self.assertFalse((Path(cwd) / "trial" / "lessons" / "lesson-b.md").exists())
+            self.assertEqual((Path(cwd) / "trial" / "course-a.md").read_text(encoding="utf-8"), "# A changed\n")
+
+    def test_a_symlink_in_the_source_is_not_followed(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        outside = self.pj / "secret.md"
+        outside.write_text("outside\n", encoding="utf-8")
+        (self.src / "link.md").symlink_to(outside)
+        with tempfile.TemporaryDirectory() as cwd:
+            interview_service.prepare_workdir(d, cwd)
+            self.assertFalse((Path(cwd) / "trial" / "link.md").exists())
+
+    def test_an_unreachable_folder_is_a_stated_error_not_a_silent_one(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        with override_settings(PUDDLEJUMP_PATH=None), tempfile.TemporaryDirectory() as cwd:
+            with self.assertRaises(interview_service.InterviewError):
+                interview_service.prepare_workdir(d, cwd)
+        (self.src / "course-a.md").unlink(); (self.src / "lessons" / "lesson-b.md").unlink(); (self.src / "_lesson-c.md").unlink()
+        import shutil
+        shutil.rmtree(self.src)
+        with tempfile.TemporaryDirectory() as cwd:
+            with self.assertRaises(interview_service.InterviewError):
+                interview_service.prepare_workdir(d, cwd)
+
+    # --- the endpoint ---
+    def test_the_steward_can_peek_and_open(self):
+        self.api.force_authenticate(self.steward)
+        r = self.api.get(self.url)
+        self.assertEqual((r.status_code, r.json()), (200, {"enabled": True, "dialogue_id": None}))
+        opened = self.api.post(self.url).json()
+        self.assertTrue(opened["dialogue_id"])
+        self.assertEqual(self.api.get(self.url).json()["dialogue_id"], opened["dialogue_id"])
+
+    def test_a_non_steward_gets_a_404(self):
+        self.api.force_authenticate(self.outsider)
+        self.assertEqual(self.api.get(self.url).status_code, 404)
+        self.assertEqual(self.api.post(self.url).status_code, 404)
+
+    def test_opening_a_course_that_is_not_named_is_a_409_with_a_reason(self):
+        self.api.force_authenticate(self.steward)
+        r = self.api.post("/api/earthlab/interview-group/courses/other/interview")
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("not turned on", r.json()["detail"])

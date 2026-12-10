@@ -1,0 +1,35 @@
+# earthlab/api/interview_views.py
+#
+# The Course interview's one endpoint (build plan unit D1). The turns run on Atrium's existing
+# Dialogue endpoints; this only finds or opens the Course's interview Dialogue.
+#   Steward:  GET  .../courses/{course}/interview   peek (dialogue_id is null until it is opened)
+#             POST .../courses/{course}/interview   open it, creating on first use
+# puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md.
+
+from rest_framework import status as drf_status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from earthlab import interview_service
+from earthlab.api.packet_views import _steward_course
+
+
+def _summary(course, dialogue):
+    return {
+        "enabled": interview_service.interview_enabled(course),
+        "dialogue_id": str(dialogue.id) if dialogue else None,
+    }
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def course_interview(request, group_slug, course_slug):
+    course = _steward_course(request, group_slug, course_slug)
+    if request.method == "POST":
+        try:
+            dialogue = interview_service.ensure_dialogue(course, request.user)
+        except interview_service.InterviewError as exc:
+            return Response({"detail": str(exc)}, status=drf_status.HTTP_409_CONFLICT)
+        return Response(_summary(course, dialogue), status=drf_status.HTTP_200_OK)
+    return Response(_summary(course, interview_service.get_dialogue(course)))
