@@ -11,6 +11,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# The test call and each turn run the CLI in a scratch or Dialogue folder. The default parent is
+# $TMPDIR (/var/folders/..., mode 700, yours), which the pool user cannot enter, so both live under
+# /var/mxr: owned by you, traversable by the pool user. Create them once (the CTO runs this):
+#   sudo install -d -o "$USER" -g staff -m 755 /var/mxr/scratch /var/mxr/dialogues
+for d in /var/mxr/scratch /var/mxr/dialogues; do
+  if [ ! -d "$d" ] || [ ! -w "$d" ]; then
+    echo "run_celery_runtime_local.sh: $d is missing or not writable by you; see the comment above." >&2
+    exit 1
+  fi
+done
+
 if [ ! -x /usr/local/bin/claude ]; then
   echo "run_celery_runtime_local.sh: /usr/local/bin/claude is missing; install the runtime CLI first." >&2
   exit 1
@@ -18,6 +29,8 @@ fi
 
 PATH="/usr/local/bin:$PATH" \
 CELERY_RUN_CWD=/var/mxr \
+CLAUDE_SCRATCH_ROOT=/var/mxr/scratch \
+ATRIUM_DIALOGUE_ROOT=/var/mxr/dialogues \
 CELERY_POOL=prefork \
 CELERY_CONCURRENCY=1 \
 CELERY_QUEUES=runtime \
