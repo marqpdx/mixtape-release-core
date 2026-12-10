@@ -258,6 +258,29 @@ class StreamJsonEventsTests(SimpleTestCase):
         self.assertEqual(out[2][0], "context_status")
         self.assertTrue(state["done"])
 
+    def _text_block(self, *chunks):
+        start = {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text", "text": ""}}}
+        deltas = [
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": c}}}
+            for c in chunks
+        ]
+        return [start, *deltas]
+
+    def _tool_block(self):
+        return [{"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}}}]
+
+    def test_a_second_text_block_starts_a_new_paragraph(self):
+        out, _ = self._run(*self._text_block("I will read the files."), *self._tool_block(), *self._text_block("Here is what I found."))
+        self.assertEqual("".join(t for k, t in out if k == "delta"), "I will read the files.\n\nHere is what I found.")
+
+    def test_the_first_text_block_gets_no_leading_break_and_chunks_within_a_block_join_as_sent(self):
+        out, _ = self._run(*self._text_block("Hel", "lo"))
+        self.assertEqual([t for k, t in out if k == "delta"], ["Hel", "lo"])
+
+    def test_an_empty_text_block_leaves_no_stray_break(self):
+        out, _ = self._run(*self._text_block("One."), *self._text_block(), *self._text_block("Two."))
+        self.assertEqual("".join(t for k, t in out if k == "delta"), "One.\n\nTwo.")
+
     def test_error_result(self):
         out, state = self._run({"type": "result", "is_error": True, "result": "Please run /login"})
         self.assertEqual(out, [("error", "Please run /login")])

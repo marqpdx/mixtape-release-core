@@ -513,11 +513,19 @@ def _stream_json_events(obj: dict, state: dict) -> Generator[tuple[str, str], No
                 name = block.get("name", "tool")
                 logger.debug("[claude] tool call started: %s", name)
                 yield ("activity", name)
+            elif block.get("type") == "text" and state.get("had_text"):
+                # A second text block (usually after tool calls) starts a new paragraph: the CLI sends
+                # no separator, so without this the two run together ("...there.Hello"). Deferred until
+                # the block has text, so an empty block leaves no stray blank.
+                state["break_before_text"] = True
         elif et == "content_block_delta":
             delta = event.get("delta", {})
             if delta.get("type") == "text_delta":
                 text = delta.get("text", "")
                 if text:
+                    if state.pop("break_before_text", False):
+                        text = "\n\n" + text
+                    state["had_text"] = True
                     yield ("delta", text)
             # input_json_delta (tool arguments) and thinking_delta are not surfaced.
         # content_block_stop, message_start, message_delta, message_stop — no payload.
