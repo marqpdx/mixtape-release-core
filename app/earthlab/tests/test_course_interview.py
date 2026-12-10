@@ -93,7 +93,7 @@ class InterviewTests(TestCase):
             out = interview_service.prepare_workdir(d, cwd)
             names = sorted(str(p.relative_to(cwd)) for p in Path(cwd).rglob("*") if p.is_file())
             self.assertEqual(names, ["record.md", "trial/_lesson-c.md", "trial/course-a.md", "trial/lessons/lesson-b.md"])
-            self.assertEqual(out, {"files": 4, "written": 4, "removed": 0})
+            self.assertEqual(out, {"files": 4, "written": 4, "removed": 0, "staged": 0})
             self.assertEqual((Path(cwd) / "record.md").read_text(encoding="utf-8"), "the record\n")
 
     def test_an_interview_made_earlier_gets_the_current_instruction_on_its_next_turn(self):
@@ -137,6 +137,128 @@ class InterviewTests(TestCase):
         with tempfile.TemporaryDirectory() as cwd:
             with self.assertRaises(interview_service.InterviewError):
                 interview_service.prepare_workdir(d, cwd)
+
+    # --- staging (D2): what the agent changed in its copy survives the next sync ---
+    def _synced(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        cwd = tempfile.TemporaryDirectory()
+        self.addCleanup(cwd.cleanup)
+        interview_service.prepare_workdir(d, cwd.name)
+        return d, Path(cwd.name)
+
+    def _base(self):
+        return interview_service._relationship_for_course(self.course).metadata[interview_service.BASE_KEY]
+
+    def test_the_first_sync_records_a_base_snapshot_beside_the_phase(self):
+        d, cwd = self._synced()
+        self.assertEqual(sorted(self._base()), ["_lesson-c.md", "course-a.md", "lessons/lesson-b.md"])
+        interview_service.set_phase(self.course, "prep")
+        interview_service.prepare_workdir(d, cwd)
+        meta = interview_service._relationship_for_course(self.course).metadata
+        self.assertEqual((meta["phase"], len(meta[interview_service.BASE_KEY])), ("prep", 3))
+
+    def test_a_file_the_agent_changed_is_not_overwritten_by_the_next_sync(self):
+        d, cwd = self._synced()
+        (cwd / "trial" / "course-a.md").write_text("# A, the agent's version\n", encoding="utf-8")
+        out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((out["staged"], out["written"]), (1, 0))
+        self.assertEqual((cwd / "trial" / "course-a.md").read_text(encoding="utf-8"), "# A, the agent's version\n")
+        # The base still says what the copy was made from, so a later review can see what changed.
+        self.assertEqual(self._base()["course-a.md"], interview_service._digest(self.src / "course-a.md"))
+
+    def test_an_unchanged_file_still_follows_trial_while_another_is_staged(self):
+        d, cwd = self._synced()
+        (cwd / "trial" / "course-a.md").write_text("# staged\n", encoding="utf-8")
+        (self.src / "lessons" / "lesson-b.md").write_text("# B edited in trial\n", encoding="utf-8")
+        out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((out["staged"], out["written"]), (1, 1))
+        self.assertEqual((cwd / "trial" / "lessons" / "lesson-b.md").read_text(encoding="utf-8"), "# B edited in trial\n")
+        self.assertEqual(self._base()["lessons/lesson-b.md"], interview_service._digest(self.src / "lessons" / "lesson-b.md"))
+
+    def test_a_file_the_agent_removed_is_not_put_back(self):
+        d, cwd = self._synced()
+        (cwd / "trial" / "lessons" / "lesson-b.md").unlink()
+        out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((out["staged"], out["written"]), (1, 0))
+        self.assertFalse((cwd / "trial" / "lessons" / "lesson-b.md").exists())
+        self.assertIn("lessons/lesson-b.md", self._base())
+
+    def test_a_file_the_agent_added_is_kept_and_one_trial_dropped_is_removed(self):
+        d, cwd = self._synced()
+        (cwd / "trial" / "module-new.md").write_text("# New module\n", encoding="utf-8")
+        (self.src / "_lesson-c.md").unlink()
+        out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((out["staged"], out["removed"]), (1, 1))
+        self.assertTrue((cwd / "trial" / "module-new.md").exists())
+        self.assertFalse((cwd / "trial" / "_lesson-c.md").exists())
+        self.assertNotIn("module-new.md", self._base())
+
+    def test_a_file_trial_dropped_that_the_agent_had_changed_is_kept(self):
+        d, cwd = self._synced()
+        (cwd / "trial" / "_lesson-c.md").write_text("# C, changed by the agent\n", encoding="utf-8")
+        (self.src / "_lesson-c.md").unlink()
+        out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((out["staged"], out["removed"]), (1, 0))
+        self.assertTrue((cwd / "trial" / "_lesson-c.md").exists())
+
+    def test_an_interview_made_before_staging_is_brought_in_line_on_its_first_sync(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        with tempfile.TemporaryDirectory() as cwd:
+            (Path(cwd) / "trial").mkdir()
+            (Path(cwd) / "trial" / "course-a.md").write_text("# A, stale\n", encoding="utf-8")
+            (Path(cwd) / "trial" / "gone.md").write_text("# no longer in trial\n", encoding="utf-8")
+            out = interview_service.prepare_workdir(d, cwd)
+            self.assertEqual((out["staged"], out["removed"]), (0, 1))
+            self.assertEqual((Path(cwd) / "trial" / "course-a.md").read_text(encoding="utf-8"), "# A\n")
+            self.assertFalse((Path(cwd) / "trial" / "gone.md").exists())
+
+    def test_a_vanished_copy_is_rebuilt_from_trial_with_a_warning(self):
+        import shutil
+        d, cwd = self._synced()
+        shutil.rmtree(cwd / "trial")
+        with self.assertLogs("earthlab.interview_service", level="WARNING") as logs:
+            out = interview_service.prepare_workdir(d, cwd)
+        self.assertTrue(any("staged work in it is lost" in line for line in logs.output))
+        self.assertEqual((out["staged"], out["written"]), (0, 3))  # the record was not lost
+        self.assertTrue((cwd / "trial" / "lessons" / "lesson-b.md").exists())
+
+    def test_a_link_in_the_copy_is_replaced_and_never_written_through(self):
+        d, cwd = self._synced()
+        outside = self.pj / "outside.md"
+        outside.write_text("outside\n", encoding="utf-8")
+        target = cwd / "trial" / "course-a.md"
+        target.unlink()
+        target.symlink_to(outside)
+        (self.src / "course-a.md").write_text("# A edited in trial\n", encoding="utf-8")
+        interview_service.prepare_workdir(d, cwd)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "outside\n")
+        self.assertFalse(target.is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), "# A edited in trial\n")
+
+    def test_a_linked_folder_in_the_copy_is_refused_and_removed(self):
+        d, cwd = self._synced()
+        outside = self.pj / "outside-dir"
+        outside.mkdir()
+        (cwd / "trial" / "lessons" / "lesson-b.md").unlink()
+        (cwd / "trial" / "lessons").rmdir()
+        (cwd / "trial" / "lessons").symlink_to(outside)
+        with self.assertLogs("earthlab.interview_service", level="WARNING"):
+            out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((cwd / "trial" / "lessons").is_symlink())
+
+    def test_the_record_is_always_put_back_as_it_is(self):
+        d, cwd = self._synced()
+        (cwd / "record.md").write_text("tampered\n", encoding="utf-8")
+        interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((cwd / "record.md").read_text(encoding="utf-8"), "the record\n")
+
+    def test_the_sync_never_touches_trial_itself(self):
+        before = {p.name: p.read_bytes() for p in self.src.rglob("*") if p.is_file()}
+        d, cwd = self._synced()
+        (cwd / "trial" / "course-a.md").write_text("# changed\n", encoding="utf-8")
+        interview_service.prepare_workdir(d, cwd)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.src.rglob("*") if p.is_file()})
 
     # --- the endpoint ---
     def test_the_steward_can_peek_and_open(self):

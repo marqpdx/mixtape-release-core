@@ -10,10 +10,15 @@
 # folder (SOURCE_DIR, "trial/") and the interview record into the Dialogue's working folder. It is off
 # unless a Course's slug is named in settings.COURSE_INTERVIEW_COURSE_SLUGS. The uplift trigger to make
 # the folder a per-Course setting is a second Course interviewed the same way.
+# D2 (staging, 2026-12-10): the agent may now change the Dialogue's copy, never trial/ itself. The copy is the
+# interview's truth, so the per-turn sync keeps a base snapshot (the hash of each trial/ file the copy was made
+# from, held in the interview Relationship's metadata, where the agent cannot reach it) and never overwrites or
+# deletes what the agent has changed, added or removed: that is "staged". Writing to trial/ is D3, once, at the end.
 # puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md; Spike A and B.
 
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 from django.conf import settings
@@ -95,6 +100,7 @@ PHASE_INTERVIEW = "interview"
 PHASE_PREP = "prep"
 PHASES = (PHASE_INTERVIEW, PHASE_PREP)
 PHASE_KEY = "phase"
+BASE_KEY = "base_snapshot"  # {relative path in trial/: sha256}, as of the last sync (D2)
 
 
 def interview_enabled(course) -> bool:
@@ -132,9 +138,17 @@ def set_phase(course, phase: str) -> str:
     rel = _relationship_for_course(course)
     if rel is None:
         raise InterviewError("The interview has not been started.")
-    rel.metadata = {**(rel.metadata or {}), PHASE_KEY: phase}
-    rel.save(update_fields=["metadata", "updated_at"])
+    _update_metadata(rel, {PHASE_KEY: phase})
     return phase
+
+
+def _update_metadata(rel, changes: dict) -> None:
+    """Merge keys into the interview Relationship's metadata under a row lock, so the phase and the base
+    snapshot (written by different requests) never overwrite each other."""
+    with transaction.atomic():
+        locked = Relationship.objects.select_for_update().get(pk=rel.pk)
+        locked.metadata = {**(locked.metadata or {}), **changes}
+        locked.save(update_fields=["metadata", "updated_at"])
 
 
 def get_dialogue(course):
@@ -248,21 +262,47 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _sync_file(src: Path, dst: Path) -> bool:
-    """Copy src to dst when the bytes differ. True if it wrote."""
-    if dst.is_file() and not dst.is_symlink() and _digest(dst) == _digest(src):
+def _file_digest(path: Path):
+    """The digest of a regular file (never read through a symlink); None when there is none."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    return _digest(path)
+
+
+def _inside(root: Path, path: Path) -> bool:
+    """True when the folder that holds `path` really lies inside `root` (no symlinked folder leads out)."""
+    try:
+        path.parent.resolve().relative_to(root.resolve())
+    except ValueError:
         return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(src.read_bytes())
-    dst.chmod(0o644)
     return True
 
 
+def _write_file(src: Path, dst: Path) -> None:
+    """Put src's bytes at dst through a temporary file and a rename, so a symlink at dst is replaced and never
+    written through, and a file the agent owns can still be replaced (the rename needs only the folder)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.sync")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(src.read_bytes())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, dst)
+
+
 def prepare_workdir(dialogue, cwd) -> dict:
-    """Copy the interview's folder and record into the Dialogue's working folder (`cwd`), once and then
-    only what changed, so the agent reads a copy and never the Puddlejump checkout itself. Files the
-    author has since removed or moved are removed from the copy. A no-op for any Dialogue that is not a
-    Course interview. Raises InterviewError when the folder is not reachable."""
+    """Bring the Dialogue's working folder (`cwd`) up to date with the interview's folder and record, without
+    undoing what the agent has staged. A no-op for any Dialogue that is not a Course interview. Raises
+    InterviewError when the folder is not reachable.
+
+    Each trial/ file's hash is kept as a base snapshot in the interview Relationship's metadata. A file in the
+    copy that differs from its base (changed), a base file missing from the copy (removed) and a file with no
+    base that is not in trial/ (added) are the agent's staged work: left alone. Everything else follows trial/:
+    copied when trial/ changed, dropped when trial/ lost it, and the base follows. The first sync of an
+    interview (no snapshot yet: a new one, or one made while the agent could only read) takes the copy as
+    untouched and brings it fully in line. If the copy has vanished (a cleared temporary folder), it is rebuilt
+    from trial/ and the staged work in it is lost; that is logged as a warning."""
     course = course_for_dialogue(dialogue)
     if course is None:
         return {}
@@ -280,26 +320,91 @@ def prepare_workdir(dialogue, cwd) -> dict:
 
     cwd = Path(cwd)
     dst_root = cwd / "trial"
-    wanted: dict[Path, Path] = {}
+    rel = _relationship_for_course(course)
+    snapshot = ((rel.metadata or {}).get(BASE_KEY)) if rel else None
+    fresh = snapshot is None or not dst_root.is_dir()
+    if snapshot and not dst_root.is_dir():
+        logger.warning("[course-interview] workdir %s is gone: rebuilt from trial/, staged work in it is lost", cwd)
+    base = {} if fresh else dict(snapshot)
+
+    src_files = {}
     for p in sorted(src_root.rglob("*.md")):
         if p.is_symlink() or not p.is_file():
             continue
-        wanted[dst_root / p.relative_to(src_root)] = p
-    if record.is_file() and not record.is_symlink():
-        wanted[cwd / "record.md"] = record
+        src_files[p.relative_to(src_root).as_posix()] = p
 
-    written = sum(_sync_file(src, dst) for dst, src in wanted.items())
-    removed = 0
-    if dst_root.is_dir():
-        for stale in sorted(dst_root.rglob("*")):
-            if stale.is_file() and stale not in wanted:
-                stale.unlink()
-                removed += 1
+    dst_root.mkdir(parents=True, exist_ok=True)
+    new_base: dict[str, str] = {}
+    written = removed = staged = refused = 0
+
+    for name, src in src_files.items():
+        dst = dst_root / name
+        if not _inside(dst_root, dst):
+            refused += 1
+            logger.warning("[course-interview] %s: a folder in the copy leads outside it; %s not synced", cwd, name)
+            continue
+        linked = dst.is_symlink()
+        if linked:
+            # A link is not work: take it away and put the file back from trial/.
+            dst.unlink()
+            logger.warning("[course-interview] %s: a link at %s was removed", cwd, name)
+        src_hash = _digest(src)
+        have = _file_digest(dst)
+        was = base.get(name)
+        if linked:
+            is_staged = False
+        elif was is None:
+            # Not in the last snapshot: a new trial/ file. A different file already there is the agent's.
+            is_staged = not fresh and have is not None and have != src_hash
+        else:
+            is_staged = have is None or have != was
+        if is_staged:
+            staged += 1
+            new_base[name] = was if was is not None else src_hash
+            continue
+        if have != src_hash:
+            _write_file(src, dst)
+            written += 1
+        new_base[name] = src_hash
+
+    # What lies in the copy but no longer in trial/.
+    for path in sorted(dst_root.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        name = path.relative_to(dst_root).as_posix()
+        if name in src_files:
+            continue
+        if path.is_symlink():
+            path.unlink()
+            removed += 1
+            logger.warning("[course-interview] %s: a link at %s was removed", cwd, name)
+            continue
+        was = base.get(name)
+        if fresh or (was is not None and _file_digest(path) == was):
+            path.unlink()  # trial/ dropped it and the agent had not touched it
+            removed += 1
+        else:
+            staged += 1  # the agent's own file, or trial/ dropped one the agent had changed
+            if was is not None:
+                new_base[name] = was
+
+    record_written = 0
+    if record.is_file() and not record.is_symlink():
+        target = cwd / "record.md"
+        if _file_digest(target) != _digest(record):
+            _write_file(record, target)
+            record_written = 1
+
+    if rel is not None and (rel.metadata or {}).get(BASE_KEY) != new_base:
+        _update_metadata(rel, {BASE_KEY: new_base})
+
+    files = len(src_files) + (1 if record.is_file() and not record.is_symlink() else 0)
+    written += record_written
     # The record is the agent's instructions as well as its history (Opie's report, §2a): say which
     # version this turn read, so a later change in behaviour can be matched to a change in the record.
     record_digest = _digest(record)[:12] if record.is_file() and not record.is_symlink() else "none"
     logger.info(
-        "[course-interview] workdir %s: %d files, %d written, %d removed, record %s",
-        cwd, len(wanted), written, removed, record_digest,
+        "[course-interview] workdir %s: %d files, %d written, %d removed, %d staged, record %s",
+        cwd, files, written, removed, staged, record_digest,
     )
-    return {"files": len(wanted), "written": written, "removed": removed}
+    return {"files": files, "written": written, "removed": removed, "staged": staged}
