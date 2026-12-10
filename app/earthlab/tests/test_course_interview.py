@@ -159,3 +159,33 @@ class InterviewTests(TestCase):
         r = self.api.post("/api/earthlab/interview-group/courses/other/interview")
         self.assertEqual(r.status_code, 409)
         self.assertIn("not turned on", r.json()["detail"])
+
+    # --- the outline (the Readiness pane's view of the folder) ---
+    def _write_outline_files(self):
+        (self.src / "course-a.md").write_text(
+            "# The A Course\n\n## Description\nAbout A.\n\n## Modules\n1. `m-one` - First\n2. Second, not yet drafted\n",
+            encoding="utf-8")
+        (self.src / "module-m-one.md").write_text(
+            "# First Module\n\n## Description\nD.\n\n## Lessons\n1. `lesson-b` - B\n", encoding="utf-8")
+        (self.src / "module-stray.md").write_text("# Stray Module\n\n## Description\nD.\n", encoding="utf-8")
+
+    def test_the_outline_shows_listed_unplaced_and_set_aside_pieces(self):
+        self._write_outline_files()
+        tree = interview_service.outline(self.course)
+        self.assertEqual(tree["course"]["title"], "The A Course")
+        self.assertEqual(
+            [(m["title"], m["state"], [l["title"] for l in m["lessons"]]) for m in tree["modules"]],
+            [("First Module", "drafted", ["B"]), ("Second, not yet drafted", "named", [])])
+        self.assertEqual([(u["kind"], u["title"]) for u in tree["unplaced"]], [("module", "Stray Module")])
+        self.assertEqual([s["title"] for s in tree["set_aside"]], ["C"])
+
+    def test_the_outline_endpoint_is_for_the_steward_and_off_for_a_course_not_named(self):
+        self._write_outline_files()
+        self.api.force_authenticate(self.steward)
+        r = self.api.get(self.url + "/outline")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["enabled"])
+        self.assertEqual(r.json()["course"]["title"], "The A Course")
+        self.assertEqual(self.api.get("/api/earthlab/interview-group/courses/other/interview/outline").json(), {"enabled": False})
+        self.api.force_authenticate(self.outsider)
+        self.assertEqual(self.api.get(self.url + "/outline").status_code, 404)

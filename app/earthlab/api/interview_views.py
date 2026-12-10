@@ -2,6 +2,7 @@
 #
 # The Course interview's one endpoint (build plan unit D1). The turns run on Atrium's existing
 # Dialogue endpoints; this only finds or opens the Course's interview Dialogue.
+#   Steward:  GET  .../courses/{course}/interview/outline   the folder as a tree (Readiness pane)
 #   Steward:  GET  .../courses/{course}/interview   peek (dialogue_id is null until it is opened)
 #             POST .../courses/{course}/interview   open it, creating on first use
 # puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md.
@@ -38,3 +39,18 @@ def course_interview(request, group_slug, course_slug):
             return Response({"detail": str(exc)}, status=drf_status.HTTP_409_CONFLICT)
         return Response(_summary(course, dialogue), status=drf_status.HTTP_200_OK)
     return Response(_summary(course, interview_service.get_dialogue(course)))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def course_interview_outline(request, group_slug, course_slug):
+    """The interview folder as a tree (Course, modules, lessons, what is not placed, what is set aside),
+    for the Readiness pane. Read-only."""
+    course = _steward_course(request, group_slug, course_slug)
+    if not interview_service.interview_enabled(course):
+        return Response({"enabled": False})
+    try:
+        tree = interview_service.outline(course)
+    except interview_service.InterviewError as exc:
+        return Response({"detail": str(exc)}, status=drf_status.HTTP_409_CONFLICT)
+    return Response({"enabled": True, **tree})

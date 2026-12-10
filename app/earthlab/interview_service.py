@@ -152,6 +152,45 @@ def ensure_dialogue(course, user):
     return dialogue
 
 
+def outline(course) -> dict:
+    """The Course's interview folder as a tree, read by the same reader an import uses: the Course, the
+    modules it lists (drafted, or only named), the module and lesson files it does not place, and the
+    files set aside with a leading `_`. Read-only: it reads the Puddlejump folder and writes nothing.
+    Drafted modules come first, then the ones only named (the reader does not keep the Course's own
+    order across the two). Raises InterviewError when the folder is not reachable."""
+    from earthlab import lean_bundle
+
+    src_root = _puddlejump_root() / SOURCE_DIR
+    if not src_root.is_dir():
+        raise InterviewError(f"The interview folder is missing: {SOURCE_DIR}")
+    files = lean_bundle.read_bundle_dir(src_root)
+    bundle = lean_bundle.parse_bundle(files)
+
+    def title_of(name: str) -> str:
+        _meta, body, _raw = lean_bundle.split_front_matter(files[name])
+        heading, _rest = lean_bundle._split_title(body)
+        return heading or name
+
+    set_aside = [{"title": title_of(n), "file": n} for n in sorted(files) if lean_bundle._deprecated(n)]
+    unplaced = [{"kind": k, "title": t, "file": f} for k, t, f in bundle.unplaced]
+    c = bundle.course
+    if c is None:
+        return {"course": None, "modules": [], "unplaced": unplaced, "set_aside": set_aside}
+    modules = [
+        {
+            "title": m.title, "file": m.file, "state": "drafted",
+            "lessons": [{"title": l.title, "file": l.file} for l in m.lessons],
+        }
+        for m in sorted(c.modules, key=lambda m: m.position)
+    ] + [{"title": name, "file": None, "state": "named", "lessons": []} for name in c.undrafted]
+    return {
+        "course": {"title": c.title, "file": c.file},
+        "modules": modules,
+        "unplaced": unplaced,
+        "set_aside": set_aside,
+    }
+
+
 def _puddlejump_root() -> Path:
     from ops.services.puddlejump_reader import resolve_puddlejump_path
 

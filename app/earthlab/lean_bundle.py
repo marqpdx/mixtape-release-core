@@ -85,6 +85,9 @@ class CourseDraft:
 class Bundle:
     course: CourseDraft | None
     findings: list[tuple[str, str, str]] = field(default_factory=list)
+    # Module and lesson files the course does not place: (kind, title, file). Not imported; shown so a
+    # person sees what is lying in the folder (the interview's outline).
+    unplaced: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -454,14 +457,16 @@ def parse_bundle(files: dict[str, str], *, course_keys: set[str] | frozenset[str
             lessons.append(LessonDraft(lref, lp.title, lp.body, lpos, lp.file))
         modules.append(ModuleDraft(mref, mp.title, mfields, lessons, position, mp.file))
 
+    unplaced: list[tuple[str, str, str]] = []
     for kind, group in (("module", by_kind["module"]), ("lesson", by_kind["lesson"])):
         used = seen_modules if kind == "module" else set(placed_lessons)
         for ref, p in group.items():
             if ref not in used:
                 findings.append((YELLOW, p.file, f"{kind} `{ref}` is not listed by its parent; not imported"))
+                unplaced.append((kind, p.title, p.file))
 
     course = CourseDraft(cp.title, fields, description, modules, undrafted, cp.file)
-    return Bundle(course, findings)
+    return Bundle(course, findings, unplaced)
 
 
 def read_bundle_dir(path: str | Path) -> dict[str, str]:

@@ -23,6 +23,7 @@ urlpatterns = [
          packet_views.cohort_packet_file_download),
     # Course interview (build plan D1): the steward finds or opens the Course's interview Dialogue
     path('<slug:group_slug>/courses/<slug:course_slug>/interview', interview_views.course_interview),
+    path('<slug:group_slug>/courses/<slug:course_slug>/interview/outline', interview_views.course_interview_outline),
     # Steward: the course as a learner sees it (no enrolment, no progress)
     path('<slug:group_slug>/courses/<slug:course_slug>/preview/learn', participant_views.course_preview_learn),
     # Steward: who is in a cohort
