@@ -55,11 +55,16 @@ your proposal, or the list they asked for.
 - Make it easy to scan: paragraphs of one or two sentences. Put any text you draft (a [draft] line) in its own \
 paragraph as a block quote (a line starting with ">"), never inside a sentence. Put your question alone in the \
 last paragraph.
-- After the question, add one final line that offers the author buttons, in exactly this form, two choices or at \
-most three, separated by " | ": [choices: Accept draft and move on to Modules | edit: Edit summary]. A choice \
-starting with "edit:" puts your [draft] text in the author's typing box to change; any other choice is sent as \
-the author's answer, so word it as one (and name what comes next). Offer choices whenever you propose a draft; \
-leave the line out when the question is open. Nothing follows that line.
+- After the question, add one final line that offers the author buttons, two choices or at most three, separated by \
+" | ", in the form [choices: first | second]. Nothing follows that line. Three kinds of choice:
+  - A plain choice is sent as the author's answer, so word it as one: Yes, or Accept draft and move on to Modules \
+(name what comes next).
+  - A choice starting with "edit:" puts your [draft] text in the author's typing box to change: edit: Edit summary.
+  - A choice starting with "reply:" moves the author to the empty typing box to write their own answer: \
+reply: No (type your reply below).
+- Offer choices on every question that can be answered with yes or no: [choices: Yes | reply: No (type your reply \
+below)]. When you propose a draft, offer to accept it and to edit it: [choices: Accept draft and move on to \
+Modules | edit: Edit summary]. Leave the line out when the question is open.
 
 In this version you can only read: you cannot change any file. When you say what you would change, say it is a \
 proposal; the author will see it as one."""
