@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -164,18 +164,82 @@ def _first(sections: dict[str, str], names: tuple[str, ...]) -> tuple[str | None
     return None, None
 
 
-def _refs(text: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """([(id, title hint)], [titles with no id]) from a list section."""
-    refs, undrafted = [], []
+@dataclass
+class _Entry:
+    """One line of a Modules or Lessons list: what the author wrote to point at a file."""
+    ticked: str | None   # the backticked text, when the line has one (`id` or `file.md`)
+    text: str            # the whole item text, as written
+
+
+def _entries(text: str) -> tuple[list[_Entry], list[str]]:
+    """([list entries], [lines the reader could not understand]) from a list section.
+
+    A line indented under an item continues it. Any other non-blank line that is not a list item
+    (for example `2, Title`, which has a comma where the list wants a full stop) is returned so the
+    caller can say it was not read; it is never dropped silently."""
+    entries: list[_Entry] = []
+    unreadable: list[str] = []
     for line in text.split("\n"):
+        if not line.strip():
+            continue
         m = _REF.match(line)
         if m:
-            refs.append((m.group(1).strip(), (m.group(2) or "").strip()))
+            entries.append(_Entry(m.group(1).strip(), _ITEM.match(line).group(1).strip()))
             continue
         item = _ITEM.match(line)
         if item:
-            undrafted.append(item.group(1).strip())
-    return refs, undrafted
+            entries.append(_Entry(None, item.group(1).strip()))
+            continue
+        if line[0] in " \t" and entries:
+            continue
+        unreadable.append(line.strip())
+    return entries, unreadable
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[`*]", "", text)).strip().casefold().rstrip(".:")
+
+
+_SPLIT = re.compile(r"\s+[—–-]\s+|:\s+")
+
+
+def _resolve(entry: _Entry, group: dict[str, _Piece]) -> tuple[_Piece | None, str, list[_Piece]]:
+    """(the piece a list entry points at, how it was found, the candidates when ambiguous).
+
+    The author may point by id, by file name or by the file's H1, whichever they wrote; tried in
+    that order, and the first way that finds exactly one file wins. More than one is ambiguous
+    (nothing is guessed). When the author backticked something, only that is tried (a wrong
+    `id` is not rescued by the title beside it); otherwise the whole item and the pieces of it
+    around a dash or colon, so "Dirt — how it lies" and "Dirt: how it lies" both work."""
+    tokens: list[str] = []
+    for t in [entry.ticked] if entry.ticked else [entry.text, *_SPLIT.split(entry.text)]:
+        t = t.strip().strip("`").strip()
+        if t and t not in tokens:
+            tokens.append(t)
+    pieces = list(group.values())
+
+    def by_id(t: str, p: _Piece) -> bool:
+        return p.ref == t.lower()
+
+    def by_file(t: str, p: _Piece) -> bool:
+        base = Path(p.file).name.lower()
+        stem = Path(p.file).stem.lower()
+        return t.lower() in (base, stem, stem.removeprefix(f"{p.kind}-"))
+
+    def by_h1(t: str, p: _Piece) -> bool:
+        return bool(p.title) and _norm(t) == _norm(p.title)
+
+    for how, test in (("id", by_id), ("file name", by_file), ("heading", by_h1)):
+        hits: list[_Piece] = []
+        for t in tokens:
+            for p in pieces:
+                if test(t, p) and p not in hits:
+                    hits.append(p)
+        if len(hits) == 1:
+            return hits[0], how, []
+        if len(hits) > 1:
+            return None, how, hits
+    return None, "", []
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -229,6 +293,49 @@ def _read_piece(name: str, text: str, findings: list[tuple[str, str, str]]) -> _
 
 # ---- the bundle ---------------------------------------------------------------------------
 
+# Front matter keys that belong to Puddlejump's own bookkeeping (or are read elsewhere); they are
+# never reported. Any other key the reader has no field for is reported as kept, not applied.
+_SILENT_KEYS = frozenset({
+    "id", "title", "kind", "description", "status", "class", "library", "created", "last_updated",
+    "last_updated_note", "related_to", "derived_from", "depends_on", "governed_by", "supersedes",
+    "superseded_by", "promoted_from", "uuid", "version", "work_state", "stakes_tier",
+    "shape", "sponsor", "steward",
+})
+
+
+def _deprecated(name: str) -> bool:
+    """A leading `_` on the file, or on a folder above it, marks it deprecated (CTO, 2026-12-09)."""
+    return any(part.startswith("_") for part in PurePosixPath(name.replace("\\", "/")).parts)
+
+
+def _link(entries: list[_Entry], group: dict[str, _Piece], where: str, kind: str,
+          findings: list[tuple[str, str, str]]) -> tuple[list[tuple[str, _Piece | None]], list[str]]:
+    """([(label, the piece or None)], [items named but not pointing at any file]).
+
+    A backticked entry that finds no file is returned with None (the caller makes it red); an
+    entry with no backticks that finds none is a piece named but not yet drafted. A link made by
+    file name or heading is reported, so the author sees how it was matched."""
+    linked: list[tuple[str, _Piece | None]] = []
+    undrafted: list[str] = []
+    for e in entries:
+        piece, how, hits = _resolve(e, group)
+        if hits:
+            names = ", ".join(h.file for h in hits)
+            findings.append((YELLOW, where, f"'{e.text}' could match more than one {kind} file by {how} ({names}); not imported"))
+            continue
+        if piece is not None:
+            if how != "id" or not e.ticked:
+                findings.append((GREEN, where, f"'{e.text}' linked to {piece.file} by {how}"))
+            linked.append((piece.ref, piece))
+        elif e.ticked:
+            linked.append((e.ticked, None))
+        else:
+            undrafted.append(e.text)
+            findings.append((YELLOW, where, f"{kind} '{e.text}' is named but has no id or file yet; not imported"))
+    return linked, undrafted
+
+
+
 def parse_bundle(files: dict[str, str], *, course_keys: set[str] | frozenset[str] = frozenset(),
                  module_keys: set[str] | frozenset[str] = frozenset()) -> Bundle:
     """Read {filename: text} into a Course > Modules > Lessons tree, with findings.
@@ -236,7 +343,18 @@ def parse_bundle(files: dict[str, str], *, course_keys: set[str] | frozenset[str
     course_keys / module_keys name the front matter keys to carry through (the Shape's fields);
     every other key (Puddlejump's class, library, derived_from, ...) is ignored without comment."""
     findings: list[tuple[str, str, str]] = []
-    pieces = [_read_piece(n, t, findings) for n, t in sorted(files.items())]
+    kept: dict[str, str] = {}
+    for n, t in sorted(files.items()):
+        if _deprecated(n):
+            findings.append((GREEN, n, "ignored: a leading `_` on the file or a folder marks it deprecated"))
+        else:
+            kept[n] = t
+    pieces = [_read_piece(n, t, findings) for n, t in sorted(kept.items())]
+    for p in pieces:
+        allowed = {"course": course_keys, "module": module_keys}.get(p.kind, frozenset()) | _SILENT_KEYS
+        for key in p.meta:
+            if key not in allowed:
+                findings.append((YELLOW, p.file, f"front matter '{key}' is kept in the file but not applied"))
     by_kind: dict[str, dict[str, _Piece]] = {k: {} for k in _KINDS}
     for p in pieces:
         if p.ref in by_kind[p.kind]:
@@ -273,20 +391,21 @@ def parse_bundle(files: dict[str, str], *, course_keys: set[str] | frozenset[str
         if name not in known:
             findings.append((YELLOW, cp.file, f"section '{name}' is not one the reader knows; its text is not imported"))
 
-    module_refs, undrafted = _refs(cp.sections.get("modules", ""))
+    module_entries, unreadable = _entries(cp.sections.get("modules", ""))
+    for line in unreadable:
+        findings.append((YELLOW, cp.file, f"Modules list: could not read the line '{line}'; not imported"))
+    module_refs, undrafted = _link(module_entries, by_kind["module"], cp.file, "module", findings)
     if not module_refs and not undrafted:
         findings.append((YELLOW, cp.file, "no Modules list; the course would have no modules"))
-    for t in undrafted:
-        findings.append((YELLOW, cp.file, f"module '{t}' is named but has no id or file yet; not imported"))
 
     modules: list[ModuleDraft] = []
     seen_modules: set[str] = set()
     placed_lessons: dict[str, str] = {}
-    for position, (mref, _hint) in enumerate(module_refs, start=1):
-        mp = by_kind["module"].get(mref)
+    for position, (mref, mp) in enumerate(module_refs, start=1):
         if mp is None:
-            findings.append((RED, cp.file, f"lists module `{mref}` but no module file has that id"))
+            findings.append((RED, cp.file, f"lists module `{mref}` but no module file has that id, file name or heading"))
             continue
+        mref = mp.ref
         if mref in seen_modules:
             findings.append((RED, cp.file, f"module `{mref}` is listed twice"))
             continue
@@ -308,18 +427,19 @@ def parse_bundle(files: dict[str, str], *, course_keys: set[str] | frozenset[str
             if name not in mknown:
                 findings.append((YELLOW, mp.file, f"section '{name}' is not one the reader knows; its text is not imported"))
 
-        lesson_refs, l_undrafted = _refs(mp.sections.get("lessons", ""))
+        lesson_entries, l_unreadable = _entries(mp.sections.get("lessons", ""))
+        for line in l_unreadable:
+            findings.append((YELLOW, mp.file, f"Lessons list: could not read the line '{line}'; not imported"))
+        lesson_refs, l_undrafted = _link(lesson_entries, by_kind["lesson"], mp.file, "lesson", findings)
         if not lesson_refs and not l_undrafted:
             findings.append((YELLOW, mp.file, "no Lessons list; the module would have no lessons"))
-        for t in l_undrafted:
-            findings.append((YELLOW, mp.file, f"lesson '{t}' is named but has no id or file yet; not imported"))
         lessons: list[LessonDraft] = []
         seen_here: set[str] = set()
-        for lpos, (lref, _lh) in enumerate(lesson_refs, start=1):
-            lp = by_kind["lesson"].get(lref)
+        for lpos, (lref, lp) in enumerate(lesson_refs, start=1):
             if lp is None:
-                findings.append((RED, mp.file, f"lists lesson `{lref}` but no lesson file has that id"))
+                findings.append((RED, mp.file, f"lists lesson `{lref}` but no lesson file has that id, file name or heading"))
                 continue
+            lref = lp.ref
             if lref in seen_here:
                 findings.append((RED, mp.file, f"lesson `{lref}` is listed twice"))
                 continue
@@ -345,6 +465,15 @@ def parse_bundle(files: dict[str, str], *, course_keys: set[str] | frozenset[str
 
 
 def read_bundle_dir(path: str | Path) -> dict[str, str]:
-    """{filename: text} for the .md files directly inside a directory."""
+    """{relative path: text} for every .md file in a directory and the directories below it.
+
+    Names are POSIX paths relative to `path`. Dot-folders are skipped; files marked deprecated
+    with a leading `_` are returned too, so the reader can say it ignored them."""
     path = Path(path)
-    return {p.name: p.read_text(encoding="utf-8") for p in sorted(path.glob("*.md"))}
+    out: dict[str, str] = {}
+    for p in sorted(path.rglob("*.md")):
+        rel = p.relative_to(path)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        out[rel.as_posix()] = p.read_text(encoding="utf-8")
+    return out

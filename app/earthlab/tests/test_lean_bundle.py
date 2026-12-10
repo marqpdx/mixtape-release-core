@@ -152,6 +152,85 @@ class ReaderTests(SimpleTestCase):
         self.assertTrue(any("'trivia'" in m for _, _, m in b.findings))
 
 
+class LinkingAndReportingTests(SimpleTestCase):
+    """D0 (the Course interview build plan): what the interview needed the reader to do."""
+
+    def messages(self, b, level):
+        return [m for lvl, _, m in b.findings if lvl == level]
+
+    def test_a_file_with_a_leading_underscore_is_ignored_and_named(self):
+        b = parse(files(**{"_lesson-dirt.md": DIRT.replace("id: dirt", "id: dirt-old")}))
+        self.assertEqual(reds(b), [])
+        self.assertTrue(any("_lesson-dirt.md" == w and "deprecated" in m for _, w, m in b.findings))
+        self.assertEqual([l.ref for l in b.course.modules[0].lessons], ["dirt", "compost"])
+
+    def test_a_folder_with_a_leading_underscore_is_ignored_too(self):
+        b = parse(files(**{"_old/lesson-dirt.md": DIRT}))
+        self.assertEqual(reds(b), [])           # not a second `dirt`
+        self.assertTrue(any("_old/lesson-dirt.md" == w for _, w, _m in b.findings))
+
+    def test_a_file_in_a_child_folder_is_read(self):
+        f = files(**{"lesson-dirt.md": None, "lessons/lesson-dirt.md": DIRT})
+        b = parse(f)
+        self.assertEqual(reds(b), [])
+        self.assertEqual(b.course.modules[0].lessons[0].file, "lessons/lesson-dirt.md")
+
+    def test_read_bundle_dir_scans_children_and_skips_dot_folders(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "lessons").mkdir()
+            (root / ".hidden").mkdir()
+            (root / "course-a.md").write_text("# A\n", encoding="utf-8")
+            (root / "lessons" / "lesson-b.md").write_text("# B\n", encoding="utf-8")
+            (root / "_lesson-c.md").write_text("# C\n", encoding="utf-8")
+            (root / ".hidden" / "lesson-d.md").write_text("# D\n", encoding="utf-8")
+            self.assertEqual(sorted(read_bundle_dir(root)), ["_lesson-c.md", "course-a.md", "lessons/lesson-b.md"])
+
+    def test_a_list_line_can_point_by_file_name(self):
+        m = MODULE.replace("1. `dirt` — Dirt", "1. `lesson-dirt.md` — Dirt")
+        b = parse(files(**{"module-soil.md": m}))
+        self.assertEqual(reds(b), [])
+        self.assertEqual([l.ref for l in b.course.modules[0].lessons], ["dirt", "compost"])
+        self.assertTrue(any("linked to lesson-dirt.md by file name" in x for x in self.messages(b, "green")))
+
+    def test_a_list_line_can_point_by_heading_and_a_file_with_no_front_matter_is_found(self):
+        loose = "# Dancing Backwards\n\nText.\n"
+        m = MODULE.replace("1. `dirt` — Dirt", "1. Dancing Backwards")
+        b = parse(files(**{"module-soil.md": m, "knowledge-discernment.md": loose}))
+        self.assertEqual(reds(b), [])
+        self.assertEqual(b.course.modules[0].lessons[0].ref, "knowledge-discernment")
+        self.assertTrue(any("by heading" in x for x in self.messages(b, "green")))
+
+    def test_a_heading_that_matches_two_files_is_a_yellow_not_a_guess(self):
+        a = "# Dirt\n\nOne.\n"
+        m = MODULE.replace("1. `dirt` — Dirt", "1. Dirt").replace("lesson-dirt", "x")
+        b = parse(files(**{"module-soil.md": m, "lesson-dirt.md": None, "lesson-a.md": a, "lesson-b.md": a}))
+        self.assertTrue(any("could match more than one lesson file by heading" in x for x in self.messages(b, "yellow")))
+        self.assertEqual([l.ref for l in b.course.modules[0].lessons], ["compost"])
+
+    def test_a_backticked_pointer_that_finds_nothing_is_still_red(self):
+        m = MODULE.replace("`compost`", "`nowhere`")
+        self.assertTrue(any("`nowhere`" in x for x in reds(parse(files(**{"module-soil.md": m})))))
+
+    def test_a_list_line_the_reader_cannot_read_is_reported(self):
+        c = COURSE + "3, Fruit, not yet written\n"
+        b = parse(files(**{"course-gardening.md": c}))
+        self.assertTrue(any("could not read the line '3, Fruit, not yet written'" in x for x in self.messages(b, "yellow")))
+
+    def test_a_line_indented_under_an_item_continues_it(self):
+        c = COURSE.replace("1. `soil` — Soil\n", "1. `soil` — Soil\n   and more about soil\n")
+        b = parse(files(**{"course-gardening.md": c}))
+        self.assertFalse(any("could not read" in x for x in self.messages(b, "yellow")))
+
+    def test_an_unknown_front_matter_key_is_kept_not_applied_but_bookkeeping_is_silent(self):
+        c = COURSE.replace("class: note", "class: note\nformat_description: runs weekly\nlibrary: x/")
+        b = parse(files(**{"course-gardening.md": c}))
+        said = self.messages(b, "yellow")
+        self.assertTrue(any("'format_description' is kept in the file but not applied" in x for x in said))
+        self.assertFalse(any("'class'" in x or "'library'" in x for x in said))
+
+
 class ImportBundleTests(_SurfaceBase):
     def setUp(self):
         super().setUp()
@@ -241,5 +320,8 @@ class TrialFilesTests(_SurfaceBase):
         self.assertEqual(r.status_code, 200)
         data = r.json()
         self.assertNotEqual(data["state"], "red", data["findings"])
-        self.assertEqual(sum("  Lesson 1." in c for c in data["creates"]), 5)
+        # The `_`-deprecated lessons (the CTO's rule) are named as ignored, not imported.
+        ignored = [f for f in data["findings"] if "deprecated" in f["message"]]
+        self.assertGreaterEqual(len(ignored), 5, data["findings"])
+        self.assertFalse(any("Lesson" in c and "restaurant" in c.lower() for c in data["creates"]), data["creates"])
         self.assertEqual(Course.objects.count(), 0)
