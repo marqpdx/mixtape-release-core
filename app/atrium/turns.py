@@ -209,7 +209,9 @@ def start_turn(dialogue, user, message: str, provider: str | None = None):
 # On the runtime worker
 # ---------------------------------------------------------------------------
 
-def _provider_events(provider: str, prompt: str, *, cwd: str, runtime, resume_id: str | None):
+def _provider_events(provider: str, prompt: str, *, cwd: str, runtime, resume_id: str | None, tools: str | None = None):
+    # `tools` is only ever given by a Course interview with staging on (earthlab.interview_service.turn_tools);
+    # every other Dialogue gets Claude Code's read-only set, as before.
     if provider == PROVIDER_ANTHROPIC_CLAUDE_CODE:
         from claude import service as claude_service
 
@@ -218,7 +220,7 @@ def _provider_events(provider: str, prompt: str, *, cwd: str, runtime, resume_id
             cwd=cwd,
             run_as_user=runtime.linux_user,
             home_dir=runtime.home_dir,
-            tools=claude_service.READ_ONLY_TOOLS,
+            tools=tools or claude_service.READ_ONLY_TOOLS,
             resume_session_id=resume_id,
         )
     else:
@@ -313,6 +315,9 @@ def run_turn(entry_id: str) -> str:
         _fail_entry(reply, "failed")
         _finish_action_run(action_run, ok=False, error={"code": "failed", "message": str(exc)})
         return "failed"
+    # Extra tools for an interview with staging on; None (so nothing extra is passed) for every other Dialogue.
+    extra_tools = interview_service.turn_tools(dialogue)
+    tool_kwargs = {"tools": extra_tools} if extra_tools else {}
     agent.working_directory = cwd
     agent.status = CloudAgentSessionStatus.RUNNING
     agent.last_used_at = timezone.now()
@@ -339,7 +344,9 @@ def run_turn(entry_id: str) -> str:
         errors: list[str] = []
         context: dict | None = None
         last_flush = time.monotonic()
-        for event_type, text in _provider_events(provider, prompt, cwd=cwd, runtime=runtime, resume_id=resume_id):
+        for event_type, text in _provider_events(
+            provider, prompt, cwd=cwd, runtime=runtime, resume_id=resume_id, **tool_kwargs,
+        ):
             if event_type == "provider_session":
                 if text and agent.provider_session_id != text:
                     agent.provider_session_id = text

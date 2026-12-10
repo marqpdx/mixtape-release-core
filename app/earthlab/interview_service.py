@@ -16,6 +16,7 @@
 # deletes what the agent has changed, added or removed: that is "staged". Writing to trial/ is D3, once, at the end.
 # puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md; Spike A and B.
 
+import grp
 import hashlib
 import logging
 import os
@@ -36,7 +37,7 @@ INTERVIEW_TYPE = "course_interview"
 SOURCE_DIR = Path("courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/trial")
 RECORD_FILE = Path("zz/spike-course-interview-pattern-2026-12-09.md")
 
-INTERVIEW_CONTEXT = """You are helping the author finish a course that is written as lean Markdown: one Course file, \
+_BASE_CONTEXT = """You are helping the author finish a course that is written as lean Markdown: one Course file, \
 Module files and Lesson files. The files are in ./trial (read them there); the rules and method of this interview \
 are in ./record.md (sections 2 and 3). Follow them.
 
@@ -83,8 +84,44 @@ below)]. When you propose a draft, offer to accept it and to edit it: [choices: 
 Modules | edit: Edit summary]. When a piece is one the author may reasonably leave alone, add a skip choice as the \
 last button. Leave the choices line out when the question is open.
 
-In this version you can only read: you cannot change any file. When you say what you would change, say it is a \
+"""
+
+_READ_ONLY_NOTE = """In this version you can only read: you cannot change any file. When you say what you would change, say it is a \
 proposal; the author will see it as one."""
+
+# With staging on (D2) this replaces the read-only note. The copy is the agent's to change; the author's own folder
+# is not touched until they review everything at the end and apply it.
+_STAGING_NOTE = """You can now change files, but only in your own copy, ./trial. The author's real folder is not touched: \
+at the end they review every change and apply the ones they keep.
+- Change a file only after the author has accepted your draft for it (they said yes, accepted it, or gave wording to \
+use), and make exactly the change they accepted, nothing else.
+- Do not create or delete a file unless the author asked you to. Touch nothing outside ./trial. Leave record.md alone.
+- After you change a file, say in one line which file and what changed, then take the next single step. Settle it \
+as before with a [settled: …] line.
+- When you read ./trial again, it includes your earlier accepted changes."""
+
+# The read-only text, as it has been since D1; staging off (the default) keeps it exactly.
+INTERVIEW_CONTEXT = _BASE_CONTEXT + _READ_ONLY_NOTE
+
+
+def staging_enabled() -> bool:
+    """D2: may the interview agent change its own copy? Off unless settings.COURSE_INTERVIEW_STAGING."""
+    return bool(getattr(settings, "COURSE_INTERVIEW_STAGING", False))
+
+
+def interview_context() -> str:
+    """The agent's standing instruction: read-only (as in D1), or with staging on, able to change its copy."""
+    return _BASE_CONTEXT + (_STAGING_NOTE if staging_enabled() else _READ_ONLY_NOTE)
+
+
+def turn_tools(dialogue):
+    """The tools an interview turn is given beyond Atrium's read-only set: the editing set, only when staging is
+    on and this Dialogue is a Course interview; None for every other turn (Atrium keeps its own default)."""
+    if not staging_enabled() or course_for_dialogue(dialogue) is None:
+        return None
+    from claude import service as claude_service
+
+    return claude_service.STAGING_TOOLS
 
 
 class InterviewError(Exception):
@@ -198,7 +235,7 @@ def ensure_dialogue(course, user):
     dialogue = Dialogue.objects.create(
         member=ensure_user_profile(user),
         title=f"{course.title} — interview",
-        session_context=INTERVIEW_CONTEXT,
+        session_context=interview_context(),
         sponsor_content_type=course.sponsor_content_type,
         sponsor_object_id=course.sponsor_object_id,
         initiative=None,
@@ -278,17 +315,67 @@ def _inside(root: Path, path: Path) -> bool:
     return True
 
 
-def _write_file(src: Path, dst: Path) -> None:
+def _write_file(src: Path, dst: Path, mode: int = 0o644) -> None:
     """Put src's bytes at dst through a temporary file and a rename, so a symlink at dst is replaced and never
     written through, and a file the agent owns can still be replaced (the rename needs only the folder)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f".{dst.name}.sync")
     tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     with os.fdopen(fd, "wb") as handle:
         handle.write(src.read_bytes())
-    os.chmod(tmp, 0o644)
+    os.chmod(tmp, mode)
     os.replace(tmp, dst)
+
+
+def _runtime_gid() -> int:
+    from tenant_runtime.pool import pool_group
+
+    name = pool_group()
+    try:
+        return grp.getgrnam(name).gr_gid
+    except KeyError:
+        raise InterviewError(f"The runtime group {name!r} does not exist on this machine, so the interview agent cannot change its copy.") from None
+
+
+def _require_group(path: Path, gid: int) -> None:
+    """The folder must belong to the runtime group, or the agent (a member) cannot write in it. The host sets
+    this up (the Dialogue root in the group, new folders inheriting it); core tries to chgrp only as a fallback
+    and fails loudly if the folder is still not in the group, so a turn never runs half-able to edit."""
+    if os.stat(path).st_gid == gid:
+        return
+    try:
+        os.chown(path, -1, gid)
+    except OSError:
+        pass
+    if os.stat(path).st_gid != gid:
+        from tenant_runtime.pool import pool_group
+
+        raise InterviewError(
+            f"The interview's working folder is not in the group {pool_group()!r}, so the agent cannot change its copy. "
+            "The Dialogue root on this machine needs that group (build plan, D2).")
+
+
+def _open_for_editing(cwd: Path, dst_root: Path) -> None:
+    """Make the interview's own folders and copied files group-writable, so the agent (a pool user in the runtime
+    group) can edit and add files there. Only what core owns can be changed; a folder the agent made is left."""
+    gid = _runtime_gid()
+    _require_group(cwd, gid)
+    _require_group(dst_root, gid)
+    folders = [cwd, dst_root] + sorted(p for p in dst_root.rglob("*") if p.is_dir() and not p.is_symlink())
+    for folder in folders:
+        for mode in (0o2775, 0o775):  # setgid where the system allows it
+            try:
+                os.chmod(folder, mode)
+                break
+            except OSError:
+                continue
+    for path in dst_root.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            try:
+                os.chmod(path, 0o664)
+            except OSError:
+                pass  # the agent's own file
 
 
 def prepare_workdir(dialogue, cwd) -> dict:
@@ -309,8 +396,9 @@ def prepare_workdir(dialogue, cwd) -> dict:
     # The standing instruction is the code's, not the person's: keep the Dialogue's copy current so a
     # change to it reaches an interview that already exists (an agent session that is resumed keeps
     # the instruction it started with; a new one reads this).
-    if dialogue.session_context != INTERVIEW_CONTEXT:
-        dialogue.session_context = INTERVIEW_CONTEXT
+    context = interview_context()
+    if dialogue.session_context != context:
+        dialogue.session_context = context
         dialogue.save(update_fields=["session_context", "updated_at"])
     root = _puddlejump_root()
     src_root = (root / SOURCE_DIR)
@@ -334,6 +422,10 @@ def prepare_workdir(dialogue, cwd) -> dict:
         src_files[p.relative_to(src_root).as_posix()] = p
 
     dst_root.mkdir(parents=True, exist_ok=True)
+    staging = staging_enabled()
+    if staging:
+        _open_for_editing(cwd, dst_root)  # before anything is written: a folder not in the group stops the turn
+    file_mode = 0o664 if staging else 0o644
     new_base: dict[str, str] = {}
     written = removed = staged = refused = 0
 
@@ -363,7 +455,14 @@ def prepare_workdir(dialogue, cwd) -> dict:
             new_base[name] = was if was is not None else src_hash
             continue
         if have != src_hash:
-            _write_file(src, dst)
+            try:
+                _write_file(src, dst, file_mode)
+            except PermissionError:
+                # A folder the agent made, which core cannot write in: leave the file as the agent has it.
+                staged += 1
+                new_base[name] = was if was is not None else src_hash
+                logger.warning("[course-interview] %s: could not write %s (a folder the agent made)", cwd, name)
+                continue
             written += 1
         new_base[name] = src_hash
 
@@ -388,6 +487,8 @@ def prepare_workdir(dialogue, cwd) -> dict:
             if was is not None:
                 new_base[name] = was
 
+    if staging:
+        _open_for_editing(cwd, dst_root)  # new folders and files made by the sync above
     record_written = 0
     if record.is_file() and not record.is_symlink():
         target = cwd / "record.md"

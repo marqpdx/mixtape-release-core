@@ -33,8 +33,9 @@ from tenant_runtime.resolve import PERSON_DEFAULT_MODES, ensure_person_runtime
 
 
 def _events(*pairs):
-    def fake(provider, prompt, *, cwd, runtime, resume_id):
-        fake.calls.append({"provider": provider, "prompt": prompt, "cwd": cwd, "resume_id": resume_id})
+    def fake(provider, prompt, *, cwd, runtime, resume_id, **extra):
+        # `extra` is what a caller adds beyond the usual (the Course interview's tools, D2); recorded as given.
+        fake.calls.append({"provider": provider, "prompt": prompt, "cwd": cwd, "resume_id": resume_id, **extra})
         yield from pairs
     fake.calls = []
     return fake

@@ -87,3 +87,47 @@ class InterviewTurnTests(DialogueTestCase):
         self.assertEqual(fake.calls, [])                    # the agent was never started
         self.assertTrue(DialogueEntry.objects.filter(
             dialogue=interview, role=DialogueRole.USER, content="first question").exists())
+
+    # --- D2: the editing tools reach only an interview turn, and only with staging on ---
+    def test_an_interview_turn_gets_the_editing_tools_only_with_staging_on(self):
+        from claude import service as claude_service
+
+        interview = interview_service.ensure_dialogue(self.course, self.user)
+        with override_settings(COURSE_INTERVIEW_STAGING=False):
+            reply = self._start(interview)
+            fake = _events(("delta", "ok"))
+            with patch.object(turns, "_provider_events", fake):
+                turns.run_turn(str(reply.id))
+            self.assertNotIn("tools", fake.calls[0])      # nothing extra: Atrium's read-only default
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP=_my_group()):
+            reply = self._start(interview, "second")
+            fake = _events(("delta", "ok"))
+            with patch.object(turns, "_provider_events", fake):
+                self.assertEqual(turns.run_turn(str(reply.id)), "done")
+            self.assertEqual(fake.calls[0]["tools"], claude_service.STAGING_TOOLS)
+            self.assertNotIn("Bash", fake.calls[0]["tools"])
+
+    def test_a_plain_dialogue_never_gets_the_editing_tools_even_with_staging_on(self):
+        with override_settings(COURSE_INTERVIEW_STAGING=True):
+            reply = self._start(self.dialogue)
+            fake = _events(("delta", "ok"))
+            with patch.object(turns, "_provider_events", fake):
+                turns.run_turn(str(reply.id))
+        self.assertNotIn("tools", fake.calls[0])
+
+    def test_a_folder_outside_the_runtime_group_stops_an_editing_turn_with_a_reason(self):
+        interview = interview_service.ensure_dialogue(self.course, self.user)
+        reply = self._start(interview)
+        fake = _events(("delta", "never"))
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP="no-such-runtime-group-xyz"), \
+                patch.object(turns, "_provider_events", fake):
+            self.assertEqual(turns.run_turn(str(reply.id)), "failed")
+        self.assertEqual(fake.calls, [])                    # the agent was never started
+
+
+def _my_group() -> str:
+    """A group this test process belongs to, standing in for the runtime pool group."""
+    import grp
+    import os
+
+    return grp.getgrgid(os.getgid()).gr_name

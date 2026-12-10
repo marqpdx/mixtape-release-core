@@ -2,6 +2,7 @@
 # Relationship, as the Packet is; its working folder is a hash-synced copy of one Puddlejump folder.
 # Synthetic data only; the Puddlejump folder is a temporary one. puddlejump
 # zz/build-plan-course-interview-in-mixtape-2026-12-09.md.
+import os
 import tempfile
 from pathlib import Path
 
@@ -259,6 +260,73 @@ class InterviewTests(TestCase):
         (cwd / "trial" / "course-a.md").write_text("# changed\n", encoding="utf-8")
         interview_service.prepare_workdir(d, cwd)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.src.rglob("*") if p.is_file()})
+
+    # --- staging switch (D2): off by default; when on, the folders open for the agent ---
+    def test_staging_is_off_by_default_and_the_instruction_is_the_read_only_one(self):
+        self.assertFalse(interview_service.staging_enabled())
+        self.assertEqual(interview_service.interview_context(), interview_service.INTERVIEW_CONTEXT)
+        self.assertIn("you can only read", interview_service.INTERVIEW_CONTEXT)
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        self.assertIsNone(interview_service.turn_tools(d))
+
+    def test_with_staging_on_the_instruction_and_tools_change_for_an_interview_only(self):
+        from claude import service as claude_service
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        plain = Dialogue.objects.create(member=d.member, title="plain")
+        with override_settings(COURSE_INTERVIEW_STAGING=True):
+            context = interview_service.interview_context()
+            self.assertIn("You can now change files", context)
+            self.assertNotIn("you can only read", context)
+            self.assertEqual(interview_service.turn_tools(d), claude_service.STAGING_TOOLS)
+            self.assertIsNone(interview_service.turn_tools(plain))
+            with tempfile.TemporaryDirectory() as cwd, override_settings(RUNTIME_POOL_GROUP=self._my_group()):
+                interview_service.prepare_workdir(d, cwd)
+            d.refresh_from_db()
+            self.assertEqual(d.session_context, context)   # an interview made read-only is updated on its next turn
+
+    @staticmethod
+    def _my_group():
+        import grp
+        import os
+        return grp.getgrgid(os.getgid()).gr_name
+
+    def test_staging_makes_the_copy_group_writable_and_off_leaves_it_alone(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        with tempfile.TemporaryDirectory() as cwd:
+            interview_service.prepare_workdir(d, cwd)
+            self.assertEqual((Path(cwd) / "trial" / "course-a.md").stat().st_mode & 0o777, 0o644)
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP=self._my_group()):
+            with tempfile.TemporaryDirectory() as cwd:
+                interview_service.prepare_workdir(d, cwd)
+                for folder in (Path(cwd), Path(cwd) / "trial", Path(cwd) / "trial" / "lessons"):
+                    self.assertTrue(folder.stat().st_mode & 0o020, folder)      # group-writable
+                for f in (Path(cwd) / "trial" / "course-a.md", Path(cwd) / "trial" / "lessons" / "lesson-b.md"):
+                    self.assertEqual(f.stat().st_mode & 0o777, 0o664)
+                self.assertEqual((Path(cwd) / "record.md").stat().st_mode & 0o777, 0o644)  # the record is not for editing
+                # A later sync keeps them so, including a file copied before staging was on.
+                os.chmod(Path(cwd) / "trial" / "course-a.md", 0o644)
+                interview_service.prepare_workdir(d, cwd)
+                self.assertEqual((Path(cwd) / "trial" / "course-a.md").stat().st_mode & 0o777, 0o664)
+
+    def test_a_missing_runtime_group_stops_staging_with_a_stated_reason(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP="no-such-runtime-group-xyz"):
+            with tempfile.TemporaryDirectory() as cwd, self.assertRaises(interview_service.InterviewError) as ctx:
+                interview_service.prepare_workdir(d, cwd)
+        self.assertIn("does not exist", str(ctx.exception))
+
+    def test_a_folder_in_the_wrong_group_stops_staging_when_it_cannot_be_fixed(self):
+        import grp
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        mine = os.getgid()
+        other = next((g.gr_gid for g in grp.getgrall() if g.gr_gid not in os.getgroups() and g.gr_gid != mine), None)
+        if other is None:
+            self.skipTest("no group this process is outside of")
+        name = grp.getgrgid(other).gr_name
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP=name):
+            with tempfile.TemporaryDirectory() as cwd, self.assertRaises(interview_service.InterviewError) as ctx:
+                interview_service.prepare_workdir(d, cwd)
+        self.assertIn("not in the group", str(ctx.exception))
 
     # --- the endpoint ---
     def test_the_steward_can_peek_and_open(self):

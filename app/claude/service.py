@@ -83,6 +83,8 @@ def _strip_api_key(env: dict) -> dict:
 
 NO_TOOLS = ""
 READ_ONLY_TOOLS = "Read,Grep,Glob"
+# The Course interview, with staging on (D2): may also change files in its own working folder. Never Bash.
+STAGING_TOOLS = "Read,Edit,Write,Grep,Glob"
 
 
 @lru_cache(maxsize=None)

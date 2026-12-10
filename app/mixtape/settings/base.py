@@ -57,6 +57,11 @@ COURSE_INTERVIEW_COURSE_SLUGS = tuple(
     s.strip() for s in os.getenv("COURSE_INTERVIEW_COURSE_SLUGS", "").split(",") if s.strip()
 )
 
+# D2 (staging): the Course interview's agent may change its own copy of the folder (never trial/ itself).
+# Off unless this is "1": with it off an interview is read-only, exactly as before. Needs the host's Dialogue
+# folder in the runtime group (puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md, section 11).
+COURSE_INTERVIEW_STAGING = os.getenv("COURSE_INTERVIEW_STAGING", "").strip().lower() in ("1", "true", "yes")
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
