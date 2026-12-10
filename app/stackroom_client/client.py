@@ -55,9 +55,28 @@ def base_url() -> str:
 _base_url = base_url
 
 
+# Stackroom refuses a token whose kid has no secret, the placeholder kid, or
+# a lifetime over 600 s (mixtape-release-stackroom stackroom/auth/service_jwt.py).
+_UNSET_KID = "unset-deployment"
+_MAX_TTL_SECONDS = 600
+
+
 def mint_service_token(subject: str = "django") -> str:
+    """The one minter for every core -> Stackroom call (design §8; checked by
+    grep 2026-12-10). Signs with STACKROOM_SERVICE_JWT_SECRET under its own
+    `kid`. Fails closed: an unset secret or kid raises StackroomClientError,
+    never a fall back to SERVICE_JWT_SECRET (pattern of INKWELL_SERVICE_JWT_SECRET,
+    inkwell/client.py)."""
+    secret = getattr(settings, "STACKROOM_SERVICE_JWT_SECRET", None)
+    kid = getattr(settings, "STACKROOM_SERVICE_JWT_KID", None)
+    if not secret:
+        raise StackroomClientError(
+            "STACKROOM_SERVICE_JWT_SECRET not configured — required for every Stackroom call"
+        )
+    if not kid or kid == _UNSET_KID:
+        raise StackroomClientError("STACKROOM_SERVICE_JWT_KID not configured")
     now = int(time.time())
-    ttl = int(getattr(settings, "SERVICE_JWT_TTL_SECONDS", 600))
+    ttl = min(int(getattr(settings, "SERVICE_JWT_TTL_SECONDS", 600)), _MAX_TTL_SECONDS)
     return jwt.encode(
         {
             "sub": subject,
@@ -67,8 +86,9 @@ def mint_service_token(subject: str = "django") -> str:
             "iss": getattr(settings, "SERVICE_JWT_ISS", "mixtape"),
             "aud": getattr(settings, "SERVICE_JWT_AUD_IR", "django-ir"),
         },
-        settings.SERVICE_JWT_SECRET,
-        algorithm=getattr(settings, "SERVICE_JWT_ALG", "HS256"),
+        secret,
+        algorithm="HS256",
+        headers={"kid": kid},
     )
 
 

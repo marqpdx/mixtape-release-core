@@ -423,6 +423,15 @@ SERVICE_JWT_AUD_IR = os.getenv("SERVICE_JWT_AUD_IR", "django-ir")  # <-- Phase 1
 
 STACKROOM_BASE_URL = os.getenv("STACKROOM_BASE_URL", "http://127.0.0.1:8012")
 
+# Core -> Stackroom (handoff-2026-12-10-opie-stackroom-key-split.md; Opie's
+# review F1). Its own Stackroom-only secret, never SERVICE_JWT_SECRET: that
+# one secret verifies every internal caller of core, and Stackroom's other
+# callers must not hold it. Stackroom keeps one value per caller, picked by
+# the `kid` header (STACKROOM_SERVICE_JWT_SECRET_CORE on its side). Unset
+# means every Stackroom call fails closed, never a fall back.
+STACKROOM_SERVICE_JWT_SECRET = os.getenv("STACKROOM_SERVICE_JWT_SECRET")
+STACKROOM_SERVICE_JWT_KID = os.getenv("STACKROOM_SERVICE_JWT_KID", "core")
+
 # Ariadne Cass-to-Crossroads result flow (decisions/ariadne/
 # build-plan-cass-to-crossroads-result-flow.md) -- only set on Cass, where
 # `ariadne_publish_review` runs; unused on Crossroads itself.
