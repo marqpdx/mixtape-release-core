@@ -132,9 +132,12 @@ class InterviewTests(TestCase):
     def test_the_steward_can_peek_and_open(self):
         self.api.force_authenticate(self.steward)
         r = self.api.get(self.url)
-        self.assertEqual((r.status_code, r.json()), (200, {"enabled": True, "dialogue_id": None}))
+        self.assertEqual((r.status_code, r.json()), (200, {"enabled": True, "dialogue_id": None, "dialogue": None}))
         opened = self.api.post(self.url).json()
         self.assertTrue(opened["dialogue_id"])
+        self.assertEqual(opened["dialogue"]["id"], opened["dialogue_id"])
+        self.assertEqual(opened["dialogue"]["ai_provider"], "anthropic-claude-code")
+        self.assertIsNone(opened["dialogue"]["initiative_id"])
         self.assertEqual(self.api.get(self.url).json()["dialogue_id"], opened["dialogue_id"])
 
     def test_a_non_steward_gets_a_404(self):

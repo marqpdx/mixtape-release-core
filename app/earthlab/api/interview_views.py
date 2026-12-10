@@ -16,9 +16,14 @@ from earthlab.api.packet_views import _steward_course
 
 
 def _summary(course, dialogue):
+    from atrium.api.serializers import DialogueListSerializer
+
     return {
         "enabled": interview_service.interview_enabled(course),
         "dialogue_id": str(dialogue.id) if dialogue else None,
+        # The whole Dialogue, as Atrium's own create endpoint returns it, so the page can use Atrium's
+        # exchange hook with it directly.
+        "dialogue": DialogueListSerializer(dialogue).data if dialogue else None,
     }
 
 
