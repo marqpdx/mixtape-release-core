@@ -4,6 +4,7 @@
 # Dialogue endpoints; this only finds or opens the Course's interview Dialogue.
 #   Steward:  GET  .../courses/{course}/interview/outline   the folder as a tree (Readiness pane)
 #   Steward:  POST .../courses/{course}/interview/phase      {"phase": "interview" | "prep"}
+#   Steward:  GET  .../courses/{course}/interview/changes    what the agent changed in its own copy (D2)
 #   Steward:  GET  .../courses/{course}/interview   peek (dialogue_id is null until it is opened)
 #             POST .../courses/{course}/interview   open it, creating on first use
 # puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md.
@@ -71,3 +72,14 @@ def course_interview_phase(request, group_slug, course_slug):
     except interview_service.InterviewError as exc:
         return Response({"detail": str(exc)}, status=drf_status.HTTP_409_CONFLICT)
     return Response(_summary(course, interview_service.get_dialogue(course)))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def course_interview_changes(request, group_slug, course_slug):
+    """What the interview agent has changed in its own copy of the folder (build plan D2): staged in all, and
+    per reply, each with its diff. Read-only; the author's real folder is not involved."""
+    course = _steward_course(request, group_slug, course_slug)
+    if not interview_service.interview_enabled(course):
+        return Response({"staging": False, "staged": [], "turns": []})
+    return Response(interview_service.changes(course))

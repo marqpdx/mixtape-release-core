@@ -316,6 +316,7 @@ def run_turn(entry_id: str) -> str:
         _finish_action_run(action_run, ok=False, error={"code": "failed", "message": str(exc)})
         return "failed"
     # Extra tools for an interview with staging on; None (so nothing extra is passed) for every other Dialogue.
+    before_copy = interview_service.copy_before_turn(dialogue, cwd)  # None except an interview with staging on
     extra_tools = interview_service.turn_tools(dialogue)
     tool_kwargs = {"tools": extra_tools} if extra_tools else {}
     agent.working_directory = cwd
@@ -374,6 +375,9 @@ def run_turn(entry_id: str) -> str:
         agent.seen_through = None
         agent.save(update_fields=["provider_session_id", "seen_through", "updated_at"])
         text, errors, context = attempt(None)
+
+    # An interview with staging on: record what the agent changed in its copy, whether or not the turn succeeded.
+    interview_service.after_turn(dialogue, cwd, before_copy, reply.id)
 
     if errors or not text.strip():
         code = "runtime_not_ready" if _signed_out(provider, runtime, errors) else "failed"

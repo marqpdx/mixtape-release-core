@@ -124,6 +124,38 @@ class InterviewTurnTests(DialogueTestCase):
             self.assertEqual(turns.run_turn(str(reply.id)), "failed")
         self.assertEqual(fake.calls, [])                    # the agent was never started
 
+    def test_an_editing_turn_records_what_the_agent_changed_even_when_the_turn_fails(self):
+        interview = interview_service.ensure_dialogue(self.course, self.user)
+        reply = self._start(interview)
+
+        def agent_edits(provider, prompt, *, cwd, runtime, resume_id, **extra):
+            (Path(cwd) / "trial" / "course-a.md").write_text("# A\n\nAgreed summary.\n", encoding="utf-8")
+            yield ("error", "the model stopped")             # a failed turn still leaves its edit behind
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP=_my_group()), \
+                patch.object(turns, "_provider_events", agent_edits):
+            self.assertEqual(turns.run_turn(str(reply.id)), "failed")
+        meta = interview_service._relationship_for_course(self.course).metadata
+        self.assertEqual([t["entry"] for t in meta[interview_service.TURNS_KEY]], [str(reply.id)])
+        self.assertIn("+Agreed summary.", meta[interview_service.STAGED_KEY][0]["diff"])
+        # trial/ in the real folder is untouched.
+        self.assertEqual((self.src / "course-a.md").read_text(encoding="utf-8"), "# A\n")
+
+    def test_the_next_turn_still_sees_what_the_agent_staged(self):
+        interview = interview_service.ensure_dialogue(self.course, self.user)
+        seen = {}
+
+        def agent(provider, prompt, *, cwd, runtime, resume_id, **extra):
+            path = Path(cwd) / "trial" / "course-a.md"
+            seen.setdefault("reads", []).append(path.read_text(encoding="utf-8"))
+            if len(seen["reads"]) == 1:
+                path.write_text("# A\n\nStaged.\n", encoding="utf-8")
+            yield ("delta", "ok")
+        with override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP=_my_group()), \
+                patch.object(turns, "_provider_events", agent):
+            self.assertEqual(turns.run_turn(str(self._start(interview, "one").id)), "done")
+            self.assertEqual(turns.run_turn(str(self._start(interview, "two").id)), "done")
+        self.assertEqual(seen["reads"], ["# A\n", "# A\n\nStaged.\n"])
+
 
 def _my_group() -> str:
     """A group this test process belongs to, standing in for the runtime pool group."""

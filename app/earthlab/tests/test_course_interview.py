@@ -5,6 +5,7 @@
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
@@ -327,6 +328,130 @@ class InterviewTests(TestCase):
             with tempfile.TemporaryDirectory() as cwd, self.assertRaises(interview_service.InterviewError) as ctx:
                 interview_service.prepare_workdir(d, cwd)
         self.assertIn("not in the group", str(ctx.exception))
+
+    # --- what the agent changed (D2): per turn, and staged in all, kept in the Relationship's metadata ---
+    def _staging(self):
+        ov = override_settings(COURSE_INTERVIEW_STAGING=True, RUNTIME_POOL_GROUP=self._my_group())
+        ov.enable()
+        self.addCleanup(ov.disable)
+
+    def _meta(self):
+        return interview_service._relationship_for_course(self.course).metadata
+
+    def test_a_turn_records_what_the_agent_changed_and_what_is_staged_in_all(self):
+        self._staging()
+        d, cwd = self._synced()
+        trial = cwd / "trial"
+        before = interview_service.copy_before_turn(d, cwd)
+        (trial / "course-a.md").write_text("# A\n\nNew summary.\n", encoding="utf-8")
+        (trial / "module-new.md").write_text("# New module\n", encoding="utf-8")
+        (trial / "lessons" / "lesson-b.md").unlink()
+        out = interview_service.after_turn(d, cwd, before, "11111111-1111-1111-1111-111111111111")
+        self.assertEqual(out, {"turn": 3, "staged": 3})
+        turn = self._meta()[interview_service.TURNS_KEY][0]
+        self.assertEqual(turn["entry"], "11111111-1111-1111-1111-111111111111")
+        self.assertEqual({(c["file"], c["status"]) for c in turn["changes"]},
+                         {("course-a.md", "changed"), ("module-new.md", "added"), ("lessons/lesson-b.md", "removed")})
+        diff = next(c["diff"] for c in turn["changes"] if c["file"] == "course-a.md")
+        self.assertIn("+New summary.", diff)
+        self.assertEqual(len(self._meta()[interview_service.STAGED_KEY]), 3)
+
+    def test_the_staged_list_survives_the_next_sync_and_the_next_turn_adds_to_it(self):
+        self._staging()
+        d, cwd = self._synced()
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "course-a.md").write_text("# A\n\nOne.\n", encoding="utf-8")
+        interview_service.after_turn(d, cwd, before, "e1")
+        interview_service.prepare_workdir(d, cwd)             # the next turn's sync
+        before = interview_service.copy_before_turn(d, cwd)
+        self.assertIn("One.", (cwd / "trial" / "course-a.md").read_text(encoding="utf-8"))
+        (cwd / "trial" / "course-a.md").write_text("# A\n\nOne. Two.\n", encoding="utf-8")
+        out = interview_service.after_turn(d, cwd, before, "e2")
+        self.assertEqual((out["turn"], out["staged"]), (1, 1))
+        meta = self._meta()
+        self.assertEqual([t["entry"] for t in meta[interview_service.TURNS_KEY]], ["e1", "e2"])
+        staged = meta[interview_service.STAGED_KEY][0]
+        self.assertIn("+One. Two.", staged["diff"])
+        self.assertIn("-", staged["diff"])                      # against the original, not against the last turn
+
+    def test_a_turn_that_changed_nothing_records_no_turn_entry_and_clears_a_reverted_file(self):
+        self._staging()
+        d, cwd = self._synced()
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "course-a.md").write_text("# A changed\n", encoding="utf-8")
+        interview_service.after_turn(d, cwd, before, "e1")
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "course-a.md").write_text("# A\n", encoding="utf-8")          # back to the original
+        interview_service.after_turn(d, cwd, before, "e2")
+        self.assertEqual(self._meta()[interview_service.STAGED_KEY], [])
+        before = interview_service.copy_before_turn(d, cwd)
+        interview_service.after_turn(d, cwd, before, "e3")                              # nothing changed
+        self.assertEqual([t["entry"] for t in self._meta()[interview_service.TURNS_KEY]], ["e1", "e2"])
+
+    def test_a_removal_and_a_stray_file_are_logged_but_nothing_outside_trial_counts(self):
+        self._staging()
+        d, cwd = self._synced()
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "lessons" / "lesson-b.md").unlink()
+        (cwd / "notes.md").write_text("left behind\n", encoding="utf-8")
+        with self.assertLogs("earthlab.interview_service", level="WARNING") as logs:
+            out = interview_service.after_turn(d, cwd, before, "e1")
+        self.assertEqual(out["turn"], 1)
+        self.assertTrue(any("removed lessons/lesson-b.md" in line for line in logs.output), logs.output)
+        self.assertTrue(any("notes.md" in line for line in logs.output), logs.output)
+        self.assertNotIn("notes.md", str(self._meta()[interview_service.STAGED_KEY]))
+
+    def test_nothing_is_recorded_with_staging_off_and_recording_never_raises(self):
+        d, cwd = self._synced()
+        self.assertIsNone(interview_service.copy_before_turn(d, cwd))
+        self.assertEqual(interview_service.after_turn(d, cwd, None, "e1"), {})
+        self.assertNotIn(interview_service.TURNS_KEY, self._meta())
+        self._staging()
+        before = interview_service.copy_before_turn(d, cwd)
+        with patch.object(interview_service, "_changes", side_effect=RuntimeError("boom")), \
+                self.assertLogs("earthlab.interview_service", level="ERROR"):
+            self.assertEqual(interview_service.after_turn(d, cwd, before, "e1"), {})
+
+    def test_the_base_copy_sits_beside_the_folder_and_follows_trial_for_unstaged_files(self):
+        self._staging()
+        d, cwd = self._synced()
+        base = cwd.parent / f"{cwd.name}.base"
+        self.assertEqual((base / "course-a.md").read_text(encoding="utf-8"), "# A\n")
+        (cwd / "trial" / "course-a.md").write_text("# staged\n", encoding="utf-8")
+        (self.src / "lessons" / "lesson-b.md").write_text("# B edited\n", encoding="utf-8")
+        interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((base / "course-a.md").read_text(encoding="utf-8"), "# A\n")             # staged: base kept
+        self.assertEqual((base / "lessons" / "lesson-b.md").read_text(encoding="utf-8"), "# B edited\n")  # followed
+
+    def test_a_file_core_cannot_remove_from_a_folder_the_agent_made_does_not_fail_the_sync(self):
+        d, cwd = self._synced()
+        (self.src / "_lesson-c.md").unlink()                 # trial/ drops it
+        real_unlink = Path.unlink
+
+        def refuse(path, *a, **kw):
+            if path.name == "_lesson-c.md":
+                raise PermissionError("not ours")
+            return real_unlink(path, *a, **kw)
+        with patch.object(Path, "unlink", refuse), self.assertLogs("earthlab.interview_service", level="WARNING"):
+            out = interview_service.prepare_workdir(d, cwd)
+        self.assertEqual((out["staged"], out["removed"]), (1, 0))
+        self.assertTrue((cwd / "trial" / "_lesson-c.md").exists())
+
+    def test_the_changes_endpoint_reads_what_was_recorded_for_the_steward_only(self):
+        self._staging()
+        self.api.force_authenticate(self.steward)
+        self.assertEqual(self.api.get(self.url + "/changes").json(), {"staging": True, "staged": [], "turns": []})
+        d, cwd = self._synced()
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "course-a.md").write_text("# A\n\nHello.\n", encoding="utf-8")
+        interview_service.after_turn(d, cwd, before, "e1")
+        data = self.api.get(self.url + "/changes").json()
+        self.assertEqual([(c["file"], c["status"]) for c in data["staged"]], [("course-a.md", "changed")])
+        self.assertEqual(data["turns"][0]["entry"], "e1")
+        self.assertEqual(self.api.get("/api/earthlab/interview-group/courses/other/interview/changes").json(),
+                         {"staging": False, "staged": [], "turns": []})
+        self.api.force_authenticate(self.outsider)
+        self.assertEqual(self.api.get(self.url + "/changes").status_code, 404)
 
     # --- the endpoint ---
     def test_the_steward_can_peek_and_open(self):

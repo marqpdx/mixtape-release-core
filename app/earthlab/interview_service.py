@@ -16,6 +16,7 @@
 # deletes what the agent has changed, added or removed: that is "staged". Writing to trial/ is D3, once, at the end.
 # puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md; Spike A and B.
 
+import difflib
 import grp
 import hashlib
 import logging
@@ -138,6 +139,10 @@ PHASE_PREP = "prep"
 PHASES = (PHASE_INTERVIEW, PHASE_PREP)
 PHASE_KEY = "phase"
 BASE_KEY = "base_snapshot"  # {relative path in trial/: sha256}, as of the last sync (D2)
+STAGED_KEY = "staged_changes"  # [{file, status, diff}] the copy against its base, after the latest turn (D2)
+TURNS_KEY = "turn_changes"  # [{entry, changes: [{file, status, diff}]}] what each reply changed (D2), newest last
+MAX_TURNS_KEPT = 30
+MAX_DIFF_CHARS = 20_000
 
 
 def interview_enabled(course) -> bool:
@@ -378,6 +383,117 @@ def _open_for_editing(cwd: Path, dst_root: Path) -> None:
                 pass  # the agent's own file
 
 
+def changes(course) -> dict:
+    """What the interview agent has changed in its copy, for the page: staged in all (against the files as the
+    copy was made) and per reply. Recorded by after_turn; this only reads. Nothing in trial/ is involved."""
+    rel = _relationship_for_course(course)
+    meta = (rel.metadata or {}) if rel else {}
+    return {
+        "staging": staging_enabled(),
+        "staged": meta.get(STAGED_KEY, []),
+        "turns": meta.get(TURNS_KEY, []),
+    }
+
+
+def _base_dir(cwd: Path) -> Path:
+    """Where the base content is kept: beside the Dialogue's folder, not in it (the agent can read it, not change it)."""
+    return Path(cwd).parent / f"{Path(cwd).name}.base"
+
+
+def _mirror_base_copies(cwd: Path, new_base: dict, src_files: dict) -> None:
+    """Keep a copy of each file as it was in trial/ when the working copy was made from it, so a diff can be
+    shown later. A staged file keeps its old base content; one whose base content is gone (a copy made before
+    this existed) simply has no diff to show."""
+    base_dir = _base_dir(cwd)
+    base_dir.mkdir(parents=True, exist_ok=True)
+    for name, want in new_base.items():
+        target = base_dir / name
+        if _file_digest(target) == want:
+            continue
+        src = src_files.get(name)
+        if src is not None and _digest(src) == want:
+            _write_file(src, target)
+    for path in sorted(base_dir.rglob("*")):
+        if path.is_file() or path.is_symlink():
+            if path.relative_to(base_dir).as_posix() not in new_base:
+                path.unlink()
+
+
+def _read_tree(root: Path) -> dict:
+    """{relative path: bytes} of the regular files under root (links are never read)."""
+    out = {}
+    if root.is_dir():
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                out[path.relative_to(root).as_posix()] = path.read_bytes()
+    return out
+
+
+def _changes(old: dict, new: dict) -> list:
+    """What differs between two {name: bytes} trees: [{file, status: changed|added|removed, diff}]."""
+    out = []
+    for name in sorted(set(old) | set(new)):
+        a, b = old.get(name), new.get(name)
+        if a == b:
+            continue
+        status = "added" if a is None else "removed" if b is None else "changed"
+        diff = "".join(difflib.unified_diff(
+            (a or b"").decode("utf-8", "replace").splitlines(keepends=True),
+            (b or b"").decode("utf-8", "replace").splitlines(keepends=True),
+            fromfile=f"a/{name}", tofile=f"b/{name}", n=2,
+        ))
+        truncated = len(diff) > MAX_DIFF_CHARS
+        out.append({"file": name, "status": status, "diff": diff[:MAX_DIFF_CHARS], "truncated": truncated})
+    return out
+
+
+def copy_before_turn(dialogue, cwd):
+    """A reading of the working copy before an interview turn, for after_turn to compare with; None unless
+    staging is on and this is a Course interview."""
+    if not staging_enabled() or course_for_dialogue(dialogue) is None:
+        return None
+    return _read_tree(Path(cwd) / "trial")
+
+
+def after_turn(dialogue, cwd, before, reply_id) -> dict:
+    """Record what the agent changed in this turn and what is staged in all: against the copy as it was before
+    the turn, and against the base. Stored in the interview Relationship's metadata (the diff is computed here,
+    where the folder is; the page only reads it). Only files under trial/ count: anything else the agent left in
+    the folder is logged and ignored, and a deletion is logged (expected zero) and shown for the author to judge.
+    Never raises: a turn is not failed because its change record could not be kept."""
+    if before is None:
+        return {}
+    try:
+        cwd = Path(cwd)
+        now = _read_tree(cwd / "trial")
+        turn = _changes(before, now)
+        staged = _changes(_read_tree(_base_dir(cwd)), now)
+        removed = [c["file"] for c in turn if c["status"] == "removed"]
+        if removed:
+            logger.warning("[course-interview] %s: the agent removed %s", cwd, ", ".join(removed))
+        strays = sorted(p.name for p in cwd.iterdir() if p.name not in ("trial", "record.md"))
+        if strays:
+            logger.warning("[course-interview] %s: left outside trial/, ignored: %s", cwd, ", ".join(strays[:10]))
+        course = course_for_dialogue(dialogue)
+        rel = _relationship_for_course(course) if course else None
+        if rel is not None:
+            with transaction.atomic():
+                locked = Relationship.objects.select_for_update().get(pk=rel.pk)
+                meta = dict(locked.metadata or {})
+                turns = [t for t in meta.get(TURNS_KEY, []) if t.get("entry") != str(reply_id)]
+                if turn:
+                    turns.append({"entry": str(reply_id), "changes": turn})
+                meta[TURNS_KEY] = turns[-MAX_TURNS_KEPT:]
+                meta[STAGED_KEY] = staged[:200]
+                locked.metadata = meta
+                locked.save(update_fields=["metadata", "updated_at"])
+        logger.info("[course-interview] %s: turn changed %d file(s); %d staged in all", cwd, len(turn), len(staged))
+        return {"turn": len(turn), "staged": len(staged)}
+    except Exception:  # noqa: BLE001 - recording must never fail the turn
+        logger.exception("[course-interview] could not record the changes of %s", cwd)
+        return {}
+
+
 def prepare_workdir(dialogue, cwd) -> dict:
     """Bring the Dialogue's working folder (`cwd`) up to date with the interview's folder and record, without
     undoing what the agent has staged. A no-op for any Dialogue that is not a Course interview. Raises
@@ -480,8 +596,14 @@ def prepare_workdir(dialogue, cwd) -> dict:
             continue
         was = base.get(name)
         if fresh or (was is not None and _file_digest(path) == was):
-            path.unlink()  # trial/ dropped it and the agent had not touched it
-            removed += 1
+            try:
+                path.unlink()  # trial/ dropped it and the agent had not touched it
+                removed += 1
+            except PermissionError:
+                staged += 1  # in a folder the agent made, which core cannot write in
+                logger.warning("[course-interview] %s: could not remove %s (a folder the agent made)", cwd, name)
+                if was is not None:
+                    new_base[name] = was
         else:
             staged += 1  # the agent's own file, or trial/ dropped one the agent had changed
             if was is not None:
@@ -498,6 +620,8 @@ def prepare_workdir(dialogue, cwd) -> dict:
 
     if rel is not None and (rel.metadata or {}).get(BASE_KEY) != new_base:
         _update_metadata(rel, {BASE_KEY: new_base})
+    if staging:
+        _mirror_base_copies(cwd, new_base, src_files)
 
     files = len(src_files) + (1 if record.is_file() and not record.is_symlink() else 0)
     written += record_written
