@@ -8,6 +8,7 @@ from pathlib import Path
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from atrium.models import Dialogue
@@ -141,13 +142,14 @@ class InterviewTests(TestCase):
     def test_the_steward_can_peek_and_open(self):
         self.api.force_authenticate(self.steward)
         r = self.api.get(self.url)
-        self.assertEqual((r.status_code, r.json()), (200, {"enabled": True, "dialogue_id": None, "dialogue": None}))
+        self.assertEqual((r.status_code, r.json()), (200, {"enabled": True, "dialogue_id": None, "phase": None, "dialogue": None}))
         opened = self.api.post(self.url).json()
         self.assertTrue(opened["dialogue_id"])
         self.assertEqual(opened["dialogue"]["id"], opened["dialogue_id"])
         self.assertEqual(opened["dialogue"]["ai_provider"], "anthropic-claude-code")
         self.assertIsNone(opened["dialogue"]["initiative_id"])
         self.assertEqual(self.api.get(self.url).json()["dialogue_id"], opened["dialogue_id"])
+        self.assertEqual(opened["phase"], "interview")
 
     def test_a_non_steward_gets_a_404(self):
         self.api.force_authenticate(self.outsider)
@@ -159,6 +161,53 @@ class InterviewTests(TestCase):
         r = self.api.post("/api/earthlab/interview-group/courses/other/interview")
         self.assertEqual(r.status_code, 409)
         self.assertIn("not turned on", r.json()["detail"])
+
+    # --- the phase (P1) ---
+    def test_the_phase_is_none_until_opened_then_interview_and_the_author_can_go_either_way(self):
+        self.assertIsNone(interview_service.get_phase(self.course))
+        with self.assertRaises(interview_service.InterviewError):
+            interview_service.set_phase(self.course, "prep")
+        interview_service.ensure_dialogue(self.course, self.steward)
+        self.assertEqual(interview_service.get_phase(self.course), "interview")
+        interview_service.set_phase(self.course, "prep")
+        self.assertEqual(interview_service.get_phase(self.course), "prep")
+        interview_service.set_phase(self.course, "interview")
+        self.assertEqual(interview_service.get_phase(self.course), "interview")
+        with self.assertRaises(interview_service.InterviewError):
+            interview_service.set_phase(self.course, "published")
+
+    def test_the_phase_endpoint_sets_it_and_a_reset_starts_over_in_phase_one(self):
+        self.api.force_authenticate(self.steward)
+        url = self.url + "/phase"
+        self.assertEqual(self.api.post(url, {"phase": "prep"}, format="json").status_code, 409)  # not started
+        self.api.post(self.url)
+        r = self.api.post(url, {"phase": "prep"}, format="json")
+        self.assertEqual((r.status_code, r.json()["phase"]), (200, "prep"))
+        self.assertEqual(self.api.get(self.url).json()["phase"], "prep")
+        self.assertEqual(self.api.post(url, {"phase": "nonsense"}, format="json").status_code, 409)
+        self.assertEqual(self.api.post(url, {}, format="json").status_code, 409)
+        # A reset soft-deletes the Relationship (the old Dialogue is kept): the next interview starts in Phase 1.
+        rel = interview_service._relationship_for_course(self.course)
+        rel.deleted_at = timezone.now()
+        rel.save()
+        self.assertIsNone(self.api.get(self.url).json()["phase"])
+        self.assertEqual(self.api.post(self.url).json()["phase"], "interview")
+
+    def test_the_phase_endpoint_is_for_the_steward_and_off_for_a_course_not_named(self):
+        self.api.force_authenticate(self.outsider)
+        self.assertEqual(self.api.post(self.url + "/phase", {"phase": "prep"}, format="json").status_code, 404)
+        self.api.force_authenticate(self.steward)
+        r = self.api.post("/api/earthlab/interview-group/courses/other/interview/phase", {"phase": "prep"}, format="json")
+        self.assertEqual(r.status_code, 409)
+
+    # --- the turn's log line (P3a) ---
+    def test_each_turn_logs_the_digest_of_the_record_it_read(self):
+        import hashlib
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        digest = hashlib.sha256(b"the record\n").hexdigest()[:12]
+        with tempfile.TemporaryDirectory() as cwd, self.assertLogs("earthlab.interview_service", level="INFO") as logs:
+            interview_service.prepare_workdir(d, cwd)
+        self.assertTrue(any(f"record {digest}" in line for line in logs.output), logs.output)
 
     # --- the outline (the Readiness pane's view of the folder) ---
     def _write_outline_files(self):

@@ -55,16 +55,28 @@ your proposal, or the list they asked for.
 - Make it easy to scan: paragraphs of one or two sentences. Put any text you draft (a [draft] line) in its own \
 paragraph as a block quote (a line starting with ">"), never inside a sentence. Put your question alone in the \
 last paragraph.
-- After the question, add one final line that offers the author buttons, two choices or at most three, separated by \
-" | ", in the form [choices: first | second]. Nothing follows that line. Three kinds of choice:
-  - A plain choice is sent as the author's answer, so word it as one: Yes, or Accept draft and move on to Modules \
+- End every reply with up to three hidden lines, after the question, each on its own line, in this order. The page \
+reads them and does not show them as text. Put nothing after the last one. Never put a "]" inside one.
+  - [at: Course] says which piece your question is about, so the page can mark it for the author. Use Course, \
+Modules, or the title of a module or lesson exactly as it appears in its file. Include it on every reply.
+  - [settled: Course summary: the wording now agreed] records one thing the author has just settled (accepted a \
+draft, or answered the question), as the piece's name, a colon, and the agreed wording on one line. The page keeps a \
+"Settled so far" list from these. Add one only when something was settled in the author's last message; leave it out \
+otherwise. If a later answer changes what was settled, send the same name again with the new wording.
+  - [choices: first | second] offers the author buttons, two choices or at most three, separated by " | ". Four \
+kinds of choice:
+    - A plain choice is sent as the author's answer, so word it as one: Yes, or Accept draft and move on to Modules \
 (name what comes next).
-  - A choice starting with "edit:" puts your [draft] text in the author's typing box to change: edit: Edit summary.
-  - A choice starting with "reply:" moves the author to the empty typing box to write their own answer: \
+    - A choice starting with "edit:" puts your [draft] text in the author's typing box to change: edit: Edit summary.
+    - A choice starting with "reply:" moves the author to the empty typing box to write their own answer: \
 reply: No (type your reply below).
+    - A choice starting with "skip:" lets the author pass over this piece for now: skip: Skip this for now. It is \
+sent as "Skip this for now." When you receive that, leave the piece as it is, say in one line that it is skipped, and \
+take the next single step.
 - Offer choices on every question that can be answered with yes or no: [choices: Yes | reply: No (type your reply \
 below)]. When you propose a draft, offer to accept it and to edit it: [choices: Accept draft and move on to \
-Modules | edit: Edit summary]. Leave the line out when the question is open.
+Modules | edit: Edit summary]. When a piece is one the author may reasonably leave alone, add a skip choice as the \
+last button. Leave the choices line out when the question is open.
 
 In this version you can only read: you cannot change any file. When you say what you would change, say it is a \
 proposal; the author will see it as one."""
@@ -72,6 +84,17 @@ proposal; the author will see it as one."""
 
 class InterviewError(Exception):
     """The interview cannot run; the message is safe to show the steward."""
+
+
+# The interview's two phases (build plan §11, P1; CTO, 2026-12-10). A view, not a model: the phase is a
+# key in the metadata of the interview Relationship (the convention Thread identity and the adjacency
+# sponsor already use), so it needs no column and a reset (which soft-deletes the Relationship) starts a
+# new interview in Phase 1. Interview: the Dialogue and the Outline alone. Prep: the Outline collapsed
+# above the Readiness.
+PHASE_INTERVIEW = "interview"
+PHASE_PREP = "prep"
+PHASES = (PHASE_INTERVIEW, PHASE_PREP)
+PHASE_KEY = "phase"
 
 
 def interview_enabled(course) -> bool:
@@ -91,6 +114,27 @@ def _relationship_for_course(course):
         .order_by("created_at")
         .first()
     )
+
+
+def get_phase(course):
+    """The interview's phase, or None while the Course has no interview yet (nothing has started)."""
+    rel = _relationship_for_course(course)
+    if rel is None:
+        return None
+    phase = (rel.metadata or {}).get(PHASE_KEY)
+    return phase if phase in PHASES else PHASE_INTERVIEW
+
+
+def set_phase(course, phase: str) -> str:
+    """Set the interview's phase (either way: the author can go back). Needs an opened interview."""
+    if phase not in PHASES:
+        raise InterviewError(f"Unknown phase: {phase!r}")
+    rel = _relationship_for_course(course)
+    if rel is None:
+        raise InterviewError("The interview has not been started.")
+    rel.metadata = {**(rel.metadata or {}), PHASE_KEY: phase}
+    rel.save(update_fields=["metadata", "updated_at"])
+    return phase
 
 
 def get_dialogue(course):
@@ -251,5 +295,11 @@ def prepare_workdir(dialogue, cwd) -> dict:
             if stale.is_file() and stale not in wanted:
                 stale.unlink()
                 removed += 1
-    logger.info("[course-interview] workdir %s: %d files, %d written, %d removed", cwd, len(wanted), written, removed)
+    # The record is the agent's instructions as well as its history (Opie's report, §2a): say which
+    # version this turn read, so a later change in behaviour can be matched to a change in the record.
+    record_digest = _digest(record)[:12] if record.is_file() and not record.is_symlink() else "none"
+    logger.info(
+        "[course-interview] workdir %s: %d files, %d written, %d removed, record %s",
+        cwd, len(wanted), written, removed, record_digest,
+    )
     return {"files": len(wanted), "written": written, "removed": removed}
