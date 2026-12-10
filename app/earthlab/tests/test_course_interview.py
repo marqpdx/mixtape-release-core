@@ -95,6 +95,15 @@ class InterviewTests(TestCase):
             self.assertEqual(out, {"files": 4, "written": 4, "removed": 0})
             self.assertEqual((Path(cwd) / "record.md").read_text(encoding="utf-8"), "the record\n")
 
+    def test_an_interview_made_earlier_gets_the_current_instruction_on_its_next_turn(self):
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        Dialogue.objects.filter(pk=d.pk).update(session_context="an older instruction")
+        d.refresh_from_db()
+        with tempfile.TemporaryDirectory() as cwd:
+            interview_service.prepare_workdir(d, cwd)
+        d.refresh_from_db()
+        self.assertEqual(d.session_context, interview_service.INTERVIEW_CONTEXT)
+
     def test_a_second_sync_writes_only_what_changed_and_drops_what_was_removed(self):
         d = interview_service.ensure_dialogue(self.course, self.steward)
         with tempfile.TemporaryDirectory() as cwd:

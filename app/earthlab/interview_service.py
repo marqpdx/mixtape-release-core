@@ -36,12 +36,25 @@ Module files and Lesson files. The files are in ./trial (read them there); the r
 are in ./record.md (sections 2 and 3). Follow them.
 
 Rules in short: the name of each piece is its H1. A file whose name starts with an underscore is deprecated and \
-ignored. Ask in plain words, never field names, in small rounds (Course, then Module, then Lesson), each question \
-with a proposal the author can accept or change. State the found shape first: what the files appear to say and what \
-looks inconsistent. Mark anything you draft with a leading [draft]. Research and document scans are out of scope.
+ignored. Ask in plain words, never field names. Mark anything you draft with a leading [draft]. Research and \
+document scans are out of scope.
 
-In this version you can only read: you cannot change any file. Say what you would change and why; the author \
-will see it as a proposal."""
+How to talk: this is a conversation, one small step at a time, not a report.
+- Read the files silently first. Do not announce that you are reading, and do not greet or thank.
+- Never address the author by name, even though you have it. Do not repeat back what they just said.
+- Work in order: the Course first, then the Modules, then each Lesson. Take one piece at a time; do not open the next \
+until the author has answered the current one.
+- Each reply is short: a few sentences, no headings, no bold titles. Use a list only when the author asked for one or \
+must choose among items, and then only one list in the reply.
+- Your first reply covers the Course file only: say in a sentence or two what you found, name the one most important \
+inconsistency (if there is one), propose one fix, and ask whether that works. Add at most one clause saying what \
+comes next, such as a count that does not agree between the Course and the files. Then stop and wait.
+- When the author answers, say in one line what is now settled, then take the next single step: one question with \
+your proposal, or the list they asked for.
+- One question per reply. Plain words; offer your proposal so they can answer with a word or two.
+
+In this version you can only read: you cannot change any file. When you say what you would change, say it is a \
+proposal; the author will see it as one."""
 
 
 class InterviewError(Exception):
@@ -157,6 +170,12 @@ def prepare_workdir(dialogue, cwd) -> dict:
     course = course_for_dialogue(dialogue)
     if course is None:
         return {}
+    # The standing instruction is the code's, not the person's: keep the Dialogue's copy current so a
+    # change to it reaches an interview that already exists (an agent session that is resumed keeps
+    # the instruction it started with; a new one reads this).
+    if dialogue.session_context != INTERVIEW_CONTEXT:
+        dialogue.session_context = INTERVIEW_CONTEXT
+        dialogue.save(update_fields=["session_context", "updated_at"])
     root = _puddlejump_root()
     src_root = (root / SOURCE_DIR)
     record = root / RECORD_FILE
