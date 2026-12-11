@@ -453,6 +453,78 @@ class InterviewTests(TestCase):
         self.api.force_authenticate(self.outsider)
         self.assertEqual(self.api.get(self.url + "/changes").status_code, 404)
 
+    # --- decisions as data (P5) and the guarded reset ---
+    def _exchange(self, d, agent_said, author_said, reply_text):
+        """An agent reply offering choices, the author's answer, and the new reply: three entries in order."""
+        from atrium.models import DialogueEntry, DialogueRole
+        DialogueEntry.objects.create(dialogue=d, role=DialogueRole.ASSISTANT, content=agent_said)
+        DialogueEntry.objects.create(dialogue=d, role=DialogueRole.USER, content=author_said)
+        return DialogueEntry.objects.create(dialogue=d, role=DialogueRole.ASSISTANT, content=reply_text)
+
+    def test_a_button_answer_that_settles_something_is_recorded_with_who_and_which_files(self):
+        self._staging()
+        d, cwd = self._synced()
+        reply = self._exchange(
+            d, "Does this work?\n[choices: Accept draft and move on | edit: Edit summary | skip: Skip this for now]",
+            "Accept draft and move on", "Done.\n[at: Modules]\n[settled: Course summary: a short one]")
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "course-a.md").write_text("# A\n\nShort.\n", encoding="utf-8")
+        interview_service.after_turn(d, cwd, before, reply.id, reply.content)
+        decision = self._meta()[interview_service.DECISIONS_KEY][0]
+        self.assertEqual(decision["entry"], str(reply.id))
+        self.assertEqual((decision["how"], decision["said"]), ("button", "Accept draft and move on"))
+        self.assertEqual(decision["settled"], [{"label": "Course summary", "text": "a short one"}])
+        self.assertEqual(decision["files"], ["course-a.md"])
+        self.assertEqual(decision["by"], str(self.steward.id))
+        self.assertTrue(decision["at"])
+
+    def test_a_skip_is_recorded_and_a_typed_answer_with_nothing_settled_is_not(self):
+        self._staging()
+        d, cwd = self._synced()
+        skipped = self._exchange(d, "Next?\n[choices: Yes | skip: Skip this for now]", "Skip this for now.", "Skipped.")
+        interview_service.after_turn(d, cwd, interview_service.copy_before_turn(d, cwd), skipped.id, skipped.content)
+        typed = self._exchange(d, "Next?\n[choices: Yes]", "Make it shorter", "Here is a thought.")
+        interview_service.after_turn(d, cwd, interview_service.copy_before_turn(d, cwd), typed.id, typed.content)
+        decisions = self._meta()[interview_service.DECISIONS_KEY]
+        self.assertEqual([(x["entry"], x["how"]) for x in decisions], [(str(skipped.id), "skip")])
+
+    def test_a_typed_answer_that_settles_something_is_recorded_as_typed(self):
+        self._staging()
+        d, cwd = self._synced()
+        reply = self._exchange(d, "Which name?\n[choices: Yes]", "Call it Foundations", "OK.\n[settled: Course title: Foundations]")
+        interview_service.after_turn(d, cwd, interview_service.copy_before_turn(d, cwd), reply.id, reply.content)
+        self.assertEqual(self._meta()[interview_service.DECISIONS_KEY][0]["how"], "typed")
+
+    def test_decisions_are_kept_when_a_turn_is_recorded_again(self):
+        self._staging()
+        d, cwd = self._synced()
+        first = self._exchange(d, "?\n[choices: Yes]", "Yes", "ok\n[settled: A: one]")
+        interview_service.after_turn(d, cwd, interview_service.copy_before_turn(d, cwd), first.id, first.content)
+        second = self._exchange(d, "?\n[choices: Yes]", "Yes", "ok\n[settled: B: two]")
+        interview_service.after_turn(d, cwd, interview_service.copy_before_turn(d, cwd), second.id, second.content)
+        self.assertEqual([x["settled"][0]["label"] for x in self._meta()[interview_service.DECISIONS_KEY]], ["A", "B"])
+
+    def test_a_reset_refuses_while_changes_are_staged_unless_told_to_discard(self):
+        self._staging()
+        d, cwd = self._synced()
+        interview_service.reset(self.course)                    # nothing staged: allowed
+        self.assertIsNone(interview_service.get_dialogue(self.course))
+        d = interview_service.ensure_dialogue(self.course, self.steward)
+        self.assertIsNotNone(interview_service.get_dialogue(self.course))
+        cwd = Path(self.tmp.name) / "wc"
+        cwd.mkdir()
+        interview_service.prepare_workdir(d, cwd)
+        before = interview_service.copy_before_turn(d, cwd)
+        (cwd / "trial" / "course-a.md").write_text("# A\n\nStaged.\n", encoding="utf-8")
+        interview_service.after_turn(d, cwd, before, "e1")
+        with self.assertRaises(interview_service.InterviewError) as ctx:
+            interview_service.reset(self.course)
+        self.assertIn("1 change(s) are staged", str(ctx.exception))
+        self.assertIsNotNone(interview_service.get_dialogue(self.course))   # still there
+        interview_service.reset(self.course, discard_staged=True)
+        self.assertIsNone(interview_service.get_dialogue(self.course))
+        self.assertTrue(Dialogue.objects.filter(pk=d.pk).exists())          # the old Dialogue is kept
+
     # --- the endpoint ---
     def test_the_steward_can_peek_and_open(self):
         self.api.force_authenticate(self.steward)

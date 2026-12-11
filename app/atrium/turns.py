@@ -377,7 +377,7 @@ def run_turn(entry_id: str) -> str:
         text, errors, context = attempt(None)
 
     # An interview with staging on: record what the agent changed in its copy, whether or not the turn succeeded.
-    interview_service.after_turn(dialogue, cwd, before_copy, reply.id)
+    interview_service.after_turn(dialogue, cwd, before_copy, reply.id, text)
 
     if errors or not text.strip():
         code = "runtime_not_ready" if _signed_out(provider, runtime, errors) else "failed"

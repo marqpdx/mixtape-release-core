@@ -21,11 +21,14 @@ import grp
 import hashlib
 import logging
 import os
+import re
 from pathlib import Path
 
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from relations.models import Relationship
 from relations.service import RelationshipService
@@ -141,6 +144,8 @@ PHASE_KEY = "phase"
 BASE_KEY = "base_snapshot"  # {relative path in trial/: sha256}, as of the last sync (D2)
 STAGED_KEY = "staged_changes"  # [{file, status, diff}] the copy against its base, after the latest turn (D2)
 TURNS_KEY = "turn_changes"  # [{entry, changes: [{file, status, diff}]}] what each reply changed (D2), newest last
+DECISIONS_KEY = "decisions"  # append-only: what the author did and what was settled, per reply (P5)
+MAX_DECISIONS = 1000
 MAX_TURNS_KEPT = 30
 MAX_DIFF_CHARS = 20_000
 
@@ -191,6 +196,22 @@ def _update_metadata(rel, changes: dict) -> None:
         locked = Relationship.objects.select_for_update().get(pk=rel.pk)
         locked.metadata = {**(locked.metadata or {}), **changes}
         locked.save(update_fields=["metadata", "updated_at"])
+
+
+def reset(course, *, discard_staged: bool = False) -> None:
+    """Start the Course's interview over: the interview Relationship is soft-deleted (the old Dialogue and its entries
+    are kept), so the next open makes a fresh one in Phase 1. Refuses while changes are staged in the copy, because
+    that work lives only in the Dialogue's folder and would be orphaned; `discard_staged=True` says it may be."""
+    rel = _relationship_for_course(course)
+    if rel is None:
+        return
+    staged = (rel.metadata or {}).get(STAGED_KEY) or []
+    if staged and not discard_staged:
+        raise InterviewError(
+            f"{len(staged)} change(s) are staged in the interview's copy and have not been applied; "
+            "resetting would orphan them. Apply or drop them first, or reset with discard_staged=True.")
+    rel.deleted_at = timezone.now()
+    rel.save(update_fields=["deleted_at", "updated_at"])
 
 
 def get_dialogue(course):
@@ -455,7 +476,52 @@ def copy_before_turn(dialogue, cwd):
     return _read_tree(Path(cwd) / "trial")
 
 
-def after_turn(dialogue, cwd, before, reply_id) -> dict:
+_CHOICES_LINE = re.compile(r"\[choices:([^\]]*)\]\s*$", re.I)
+_SETTLED_LINE = re.compile(r"^\s*\[settled:([^\]]*)\]\s*$", re.I | re.M)
+SKIP_MESSAGE = "Skip this for now."  # what the page's skip button sends; the instruction names it
+
+
+def _settled_lines(text: str) -> list:
+    out = []
+    for raw in _SETTLED_LINE.findall(text or ""):
+        value = raw.strip()
+        if not value:
+            continue
+        cut = value.find(": ")
+        out.append({"label": value[:cut].strip(), "text": value[cut + 2:].strip()} if cut > 0 else {"label": "", "text": value})
+    return out
+
+
+def _how_the_author_answered(dialogue, reply_id) -> tuple:
+    """(how, said) for the message this reply answers: "skip" when it is the skip answer, "button" when it equals a
+    plain choice the previous reply offered (the page sends a button's label as it stands), otherwise "typed".
+    Read from the Dialogue's own entries, so it needs nothing from the page."""
+    from atrium.models import DialogueEntry, DialogueRole
+
+    try:
+        reply = DialogueEntry.objects.filter(pk=reply_id).first()
+    except (ValueError, ValidationError):  # not an entry id: nothing to read the author's answer from
+        return "", ""
+    if reply is None:
+        return "", ""
+    person = (DialogueEntry.objects
+              .filter(dialogue=dialogue, role=DialogueRole.USER, created_at__lt=reply.created_at)
+              .order_by("-created_at").first())
+    if person is None:
+        return "", ""
+    said = (person.content or "").strip()
+    if said == SKIP_MESSAGE:
+        return "skip", said
+    earlier = (DialogueEntry.objects
+               .filter(dialogue=dialogue, created_at__lt=person.created_at).exclude(role=DialogueRole.USER)
+               .order_by("-created_at").first())
+    offered = _CHOICES_LINE.search(earlier.content or "") if earlier else None
+    labels = [p.strip() for p in offered.group(1).split("|")] if offered else []
+    plain = [p for p in labels if p and not re.match(r"^(edit|reply|skip):", p, re.I)]
+    return ("button" if said in plain else "typed"), said
+
+
+def after_turn(dialogue, cwd, before, reply_id, reply_text: str = "") -> dict:
     """Record what the agent changed in this turn and what is staged in all: against the copy as it was before
     the turn, and against the base. Stored in the interview Relationship's metadata (the diff is computed here,
     where the folder is; the page only reads it). Only files under trial/ count: anything else the agent left in
@@ -485,6 +551,17 @@ def after_turn(dialogue, cwd, before, reply_id) -> dict:
                     turns.append({"entry": str(reply_id), "changes": turn})
                 meta[TURNS_KEY] = turns[-MAX_TURNS_KEPT:]
                 meta[STAGED_KEY] = staged[:200]
+                # P5: what the author did and what was settled, kept as data (append-only, not capped by the turn list).
+                how, said = _how_the_author_answered(dialogue, reply_id)
+                settled = _settled_lines(reply_text)
+                if settled or turn or how == "skip":
+                    decisions = [d for d in meta.get(DECISIONS_KEY, []) if d.get("entry") != str(reply_id)]
+                    decisions.append({
+                        "entry": str(reply_id), "at": timezone.now().isoformat(),
+                        "by": str(getattr(dialogue.member, "user_id", "") or ""),
+                        "how": how, "said": said[:300], "settled": settled, "files": [c["file"] for c in turn],
+                    })
+                    meta[DECISIONS_KEY] = decisions[-MAX_DECISIONS:]
                 locked.metadata = meta
                 locked.save(update_fields=["metadata", "updated_at"])
         logger.info("[course-interview] %s: turn changed %d file(s); %d staged in all", cwd, len(turn), len(staged))
