@@ -35,4 +35,5 @@ CELERY_POOL=prefork \
 CELERY_CONCURRENCY=1 \
 CELERY_QUEUES=runtime \
 CELERY_NODE_NAME=runtime-worker@%h \
+COURSE_INTERVIEW_STAGING=1 \
 "$SCRIPT_DIR/run_celery_local.sh"
