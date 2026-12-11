@@ -41,6 +41,19 @@ INTERVIEW_TYPE = "course_interview"
 SOURCE_DIR = Path("courses/mindful-brilliance/the-craft-of-knowledge-course-one-foundations/trial")
 RECORD_FILE = Path("zz/spike-course-interview-pattern-2026-12-09.md")
 
+
+def source_dir() -> Path:
+    """The folder the interview reads, relative to PUDDLEJUMP_PATH: SOURCE_DIR unless settings.COURSE_INTERVIEW_SOURCE_DIR
+    names another (for trying the interview on a different set of files). Relative only, and never up a level.
+    A change reaches an interview already open only after a reset: its copy and base snapshot were made from the old one."""
+    named = (getattr(settings, "COURSE_INTERVIEW_SOURCE_DIR", "") or "").strip()
+    if not named:
+        return SOURCE_DIR
+    path = Path(named)
+    if path.is_absolute() or ".." in path.parts:
+        raise InterviewError("COURSE_INTERVIEW_SOURCE_DIR must be a folder inside Puddlejump, with no '..'.")
+    return path
+
 _BASE_CONTEXT = """You are helping the author finish a course that is written as lean Markdown: one Course file, \
 Module files and Lesson files. The files are in ./trial (read them there); the rules and method of this interview \
 are in ./record.md (sections 2 and 3). Follow them.
@@ -68,11 +81,14 @@ last paragraph.
 - End every reply with up to three hidden lines, after the question, each on its own line, in this order. The page \
 reads them and does not show them as text. Put nothing after the last one. Never put a "]" inside one.
   - [at: Course] says which piece your question is about, so the page can mark it for the author. Use Course, \
-Modules, or the title of a module or lesson exactly as it appears in its file. Include it on every reply.
+Modules, or the title of a module or lesson exactly as it appears in its file. Include it on every reply. When your \
+question is about one module or lesson, name it by its own title, not Modules, so the page marks that one.
   - [settled: Course summary: the wording now agreed] records one thing the author has just settled (accepted a \
 draft, or answered the question), as the piece's name, a colon, and the agreed wording on one line. The page keeps a \
 "Settled so far" list from these. Add one only when something was settled in the author's last message; leave it out \
-otherwise. If a later answer changes what was settled, send the same name again with the new wording.
+otherwise. Settle one thing per line and name it by its own title (a module's or a lesson's title, or Course summary), \
+so settling several modules gives a line for each, never one line for all of them. If a later answer changes what was \
+settled, send the same name again with the new wording.
   - [choices: first | second] offers the author buttons, two choices or at most three, separated by " | ". Four \
 kinds of choice:
     - A plain choice is sent as the author's answer, so word it as one: Yes, or Accept draft and move on to Modules \
@@ -281,9 +297,9 @@ def outline(course) -> dict:
     order across the two). Raises InterviewError when the folder is not reachable."""
     from earthlab import lean_bundle
 
-    src_root = _puddlejump_root() / SOURCE_DIR
+    src_root = _puddlejump_root() / source_dir()
     if not src_root.is_dir():
-        raise InterviewError(f"The interview folder is missing: {SOURCE_DIR}")
+        raise InterviewError(f"The interview folder is missing: {source_dir()}")
     files = lean_bundle.read_bundle_dir(src_root)
     bundle = lean_bundle.parse_bundle(files)
 
@@ -292,11 +308,12 @@ def outline(course) -> dict:
         heading, _rest = lean_bundle._split_title(body)
         return heading or name
 
+    folder = {"folder": str(source_dir()), "file_count": len(files), "files": sorted(files)}
     set_aside = [{"title": title_of(n), "file": n} for n in sorted(files) if lean_bundle._deprecated(n)]
     unplaced = [{"kind": k, "title": t, "file": f} for k, t, f in bundle.unplaced]
     c = bundle.course
     if c is None:
-        return {"course": None, "modules": [], "unplaced": unplaced, "set_aside": set_aside}
+        return {"course": None, "modules": [], "unplaced": unplaced, "set_aside": set_aside, **folder}
     modules = [
         {
             "title": m.title, "file": m.file, "state": "drafted",
@@ -309,6 +326,7 @@ def outline(course) -> dict:
         "modules": modules,
         "unplaced": unplaced,
         "set_aside": set_aside,
+        **folder,
     }
 
 
@@ -594,10 +612,10 @@ def prepare_workdir(dialogue, cwd) -> dict:
         dialogue.session_context = context
         dialogue.save(update_fields=["session_context", "updated_at"])
     root = _puddlejump_root()
-    src_root = (root / SOURCE_DIR)
+    src_root = root / source_dir()
     record = root / RECORD_FILE
     if not src_root.is_dir():
-        raise InterviewError(f"The interview folder is missing: {SOURCE_DIR}")
+        raise InterviewError(f"The interview folder is missing: {source_dir()}")
 
     cwd = Path(cwd)
     dst_root = cwd / "trial"

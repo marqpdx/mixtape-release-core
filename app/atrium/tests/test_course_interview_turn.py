@@ -43,7 +43,8 @@ class InterviewTurnTests(DialogueTestCase):
         record.write_text("the record\n", encoding="utf-8")
         self.root = Path(tmp.name) / "dialogues"
         ov = override_settings(
-            COURSE_INTERVIEW_COURSE_SLUGS=("craft",), PUDDLEJUMP_PATH=str(self.pj), ATRIUM_DIALOGUE_ROOT=str(self.root))
+            COURSE_INTERVIEW_COURSE_SLUGS=("craft",), PUDDLEJUMP_PATH=str(self.pj), ATRIUM_DIALOGUE_ROOT=str(self.root),
+            COURSE_INTERVIEW_STAGING=False, COURSE_INTERVIEW_SOURCE_DIR="")  # not whatever the .env says
         ov.enable()
         self.addCleanup(ov.disable)
 

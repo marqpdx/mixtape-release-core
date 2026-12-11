@@ -52,9 +52,45 @@ class InterviewTests(TestCase):
         rec = self.pj / interview_service.RECORD_FILE
         rec.parent.mkdir(parents=True)
         rec.write_text("the record\n", encoding="utf-8")
-        enabled = override_settings(COURSE_INTERVIEW_COURSE_SLUGS=("craft",), PUDDLEJUMP_PATH=str(self.pj))
+        enabled = override_settings(
+            COURSE_INTERVIEW_COURSE_SLUGS=("craft",), PUDDLEJUMP_PATH=str(self.pj),
+            COURSE_INTERVIEW_STAGING=False, COURSE_INTERVIEW_SOURCE_DIR="")  # not whatever the .env says
         enabled.enable()
         self.addCleanup(enabled.disable)
+
+    # --- the folder it reads, and the temporary reset command ---
+    def test_the_outline_says_which_folder_and_files_are_read(self):
+        tree = interview_service.outline(self.course)
+        self.assertEqual(tree["folder"], str(interview_service.SOURCE_DIR))
+        self.assertEqual(tree["file_count"], len(tree["files"]))
+        self.assertIn("course-a.md", tree["files"])
+
+    def test_another_folder_can_be_named_and_is_read_instead(self):
+        other = self.pj / "trials" / "second"
+        other.mkdir(parents=True)
+        (other / "course-z.md").write_text("# Z\n", encoding="utf-8")
+        with override_settings(COURSE_INTERVIEW_SOURCE_DIR="trials/second"):
+            tree = interview_service.outline(self.course)
+        self.assertEqual(tree["folder"], "trials/second")
+        self.assertEqual(tree["files"], ["course-z.md"])
+
+    def test_a_folder_outside_puddlejump_is_refused(self):
+        for bad in ("/etc", "../elsewhere", "a/../../b"):
+            with override_settings(COURSE_INTERVIEW_SOURCE_DIR=bad), self.assertRaises(interview_service.InterviewError):
+                interview_service.source_dir()
+
+    def test_the_reset_command_starts_the_interview_over(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        interview_service.ensure_dialogue(self.course, self.steward)
+        self.assertIsNotNone(interview_service.get_dialogue(self.course))
+        call_command("reset_course_interview", "craft", stdout=StringIO())
+        self.assertIsNone(interview_service.get_dialogue(self.course))
+        out = StringIO()
+        call_command("reset_course_interview", "craft", "--files", stdout=out)
+        self.assertIn("course-a.md", out.getvalue())
 
     # --- the service ---
     def test_ensure_dialogue_creates_once_and_links_by_relationship(self):

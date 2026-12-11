@@ -62,6 +62,10 @@ COURSE_INTERVIEW_COURSE_SLUGS = tuple(
 # folder in the runtime group (puddlejump zz/build-plan-course-interview-in-mixtape-2026-12-09.md, section 11).
 COURSE_INTERVIEW_STAGING = os.getenv("COURSE_INTERVIEW_STAGING", "").strip().lower() in ("1", "true", "yes")
 
+# Optional: a folder inside Puddlejump (relative to PUDDLEJUMP_PATH) for the interview to read instead of the default
+# trial/ folder, to try the interview on another set of files. Reset the interview after changing it.
+COURSE_INTERVIEW_SOURCE_DIR = os.getenv("COURSE_INTERVIEW_SOURCE_DIR", "").strip()
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
