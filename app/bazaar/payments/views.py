@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from bazaar.models import BazaarOrder
+from bazaar.access import can_manage_sales
 from bazaar.payments.stripe_service import StripeService, StripeServiceError
 from bazaar.services.validation import BazaarValidationError
 
@@ -152,23 +153,7 @@ class PaymentIntentStatusView(APIView):
 
     def _can_view_order(self, user, order) -> bool:
         """Check if user can view this order's payment details."""
-        # Buyer can view
-        if order.buyer == user:
-            return True
-
-        # Vendor can view
-        from django.contrib.contenttypes.models import ContentType
-
-        user_ct = ContentType.objects.get_for_model(user)
-        offering = order.offering
-
-        if (
-            offering.sponsor_content_type == user_ct
-            and str(offering.sponsor_object_id) == str(user.pk)
-        ):
-            return True
-
-        return False
+        return order.buyer == user or can_manage_sales(user, order.offering.sponsor)
 
 
 class CancelPaymentIntentView(APIView):
@@ -302,29 +287,4 @@ class RefundView(APIView):
 
     def _is_vendor(self, user, order) -> bool:
         """Check if user is the vendor for this order."""
-        from django.contrib.contenttypes.models import ContentType
-
-        user_ct = ContentType.objects.get_for_model(user)
-        offering = order.offering
-
-        if (
-            offering.sponsor_content_type == user_ct
-            and str(offering.sponsor_object_id) == str(user.pk)
-        ):
-            return True
-
-        # Check group membership
-        if offering.sponsor_content_type.model == "group":
-            try:
-                group = offering.sponsor
-                if hasattr(group, "memberships"):
-                    membership = group.memberships.filter(
-                        user=user,
-                        role__in=["admin", "steward"],
-                        deleted_at__isnull=True,
-                    ).first()
-                    return membership is not None
-            except Exception:
-                pass
-
-        return False
+        return can_manage_sales(user, order.offering.sponsor)

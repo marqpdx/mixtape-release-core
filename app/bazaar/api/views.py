@@ -9,7 +9,10 @@ ViewSets and Views for Bazaar REST API.
 from django.contrib.contenttypes.models import ContentType
 
 from bazaar.sponsors import sponsor_content_type
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.db.models import Q
+from groups.models import Group
+from bazaar.access import can_manage_sales
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, status, generics
 from rest_framework.decorators import action
@@ -53,6 +56,33 @@ from bazaar.api.serializers import (
     ProductListSerializer,
     StallSerializer,
 )
+
+
+def sales_offerings(user, params):
+    """Scope Counter queries through the same predicate as money actions."""
+    sponsor_type, sponsor_id = params.get('sponsor_type'), params.get('sponsor_id')
+    if sponsor_type or sponsor_id:
+        if not sponsor_type or not sponsor_id:
+            return BazaarOffering.objects.none()
+        try:
+            sponsor = sponsor_content_type(sponsor_type).get_object_for_this_type(pk=sponsor_id)
+        except (ObjectDoesNotExist, ValueError, ValidationError):
+            return BazaarOffering.objects.none()
+        sponsors = [sponsor]
+    else:
+        user_ct = ContentType.objects.get_for_model(user)
+        groups = Group.objects.filter(
+            memberships__member_content_type=user_ct,
+            memberships__member_object_id=user.pk,
+            deleted_at__isnull=True,
+        ).distinct()
+        sponsors = [user, *groups]
+    scope = Q(pk__in=[])
+    for sponsor in sponsors:
+        if can_manage_sales(user, sponsor):
+            scope |= Q(sponsor_content_type=ContentType.objects.get_for_model(sponsor),
+                       sponsor_object_id=sponsor.pk)
+    return BazaarOffering.objects.filter(scope, deleted_at__isnull=True)
 
 
 # =============================================================================
@@ -244,7 +274,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         if self.action == "retrieve":
             return [IsAuthenticated(), IsBuyerOrVendor()]
         if self.action == "perform_action":
-            return [IsAuthenticated(), IsBuyerOrVendor()]
+            return [IsAuthenticated(), IsVendor()]
         return super().get_permissions()
 
     def get_queryset(self):
@@ -255,15 +285,10 @@ class OrderViewSet(viewsets.ModelViewSet):
         view_mode = self.request.query_params.get("view", "buyer")
 
         if view_mode == "vendor":
-            # Vendor view: orders for offerings I sponsor
-            # This requires more complex filtering
-            user_ct = ContentType.objects.get_for_model(user)
-            qs = qs.filter(
-                offering__sponsor_content_type=user_ct,
-                offering__sponsor_object_id=str(user.pk),
-            )
+            qs = qs.filter(offering__in=sales_offerings(user, self.request.query_params))
+        elif self.action in ['retrieve', 'perform_action']:
+            qs = qs.filter(Q(buyer=user) | Q(offering__in=sales_offerings(user, {})))
         else:
-            # Buyer view: my orders
             qs = qs.filter(buyer=user)
 
         # Filter by status
@@ -393,12 +418,8 @@ class VendorOrdersView(generics.ListAPIView):
     def get_queryset(self):
         user = self.request.user
 
-        # Get orders where user is sponsor of the offering
-        user_ct = ContentType.objects.get_for_model(user)
-
         qs = BazaarOrder.objects.filter(
-            offering__sponsor_content_type=user_ct,
-            offering__sponsor_object_id=str(user.pk),
+            offering__in=sales_offerings(user, self.request.query_params),
             deleted_at__isnull=True,
         )
 
@@ -421,28 +442,10 @@ class VendorStatsView(generics.RetrieveAPIView):
 
     def get(self, request, *args, **kwargs):
         user = request.user
-        user_ct = ContentType.objects.get_for_model(user)
-
-        # Count offerings
-        offerings_count = BazaarOffering.objects.filter(
-            sponsor_content_type=user_ct,
-            sponsor_object_id=str(user.pk),
-            deleted_at__isnull=True,
-        ).count()
-
-        active_offerings_count = BazaarOffering.objects.filter(
-            sponsor_content_type=user_ct,
-            sponsor_object_id=str(user.pk),
-            status=OfferingStatus.ACTIVE,
-            deleted_at__isnull=True,
-        ).count()
-
-        # Count orders
-        orders_qs = BazaarOrder.objects.filter(
-            offering__sponsor_content_type=user_ct,
-            offering__sponsor_object_id=str(user.pk),
-            deleted_at__isnull=True,
-        )
+        offerings = sales_offerings(user, request.query_params)
+        offerings_count = offerings.count()
+        active_offerings_count = offerings.filter(status=OfferingStatus.ACTIVE).count()
+        orders_qs = BazaarOrder.objects.filter(offering__in=offerings, deleted_at__isnull=True)
 
         pending_orders = orders_qs.filter(status=OrderStatus.PENDING).count()
         confirmed_orders = orders_qs.filter(status=OrderStatus.CONFIRMED).count()
