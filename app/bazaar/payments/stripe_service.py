@@ -7,8 +7,7 @@ Handles all Stripe API interactions for payment processing.
 
 Architecture:
 - Uses Stripe Connect for multi-vendor payouts
-- Platform collects payment, transfers to connected accounts
-- Supports both direct charges and destination charges
+- Direct charges on the sponsor account; no platform custody
 
 Flow:
 1. Buyer creates order → order.status = PENDING
@@ -89,15 +88,12 @@ class StripeService:
     def create_payment_intent(
         cls,
         order: BazaarOrder,
-        connected_account_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a Stripe PaymentIntent for an order.
 
         Args:
             order: The pending order
-            connected_account_id: Stripe Connect account ID for the vendor
-                                  (optional, for platform with Connect)
 
         Returns:
             Dict with payment_intent_id and client_secret
@@ -116,6 +112,9 @@ class StripeService:
             # Free order - no payment needed
             return cls._handle_free_order(order)
 
+        profile = cls.payment_profile(order)
+        if not profile.charges_enabled:
+            raise StripeServiceError("The shop cannot accept charges yet.", code="charges_disabled")
         stripe_client = cls._get_stripe()
 
         try:
@@ -131,13 +130,11 @@ class StripeService:
                 "description": f"Order {order.id} - {order.offering.title}",
             }
 
-            # If using Stripe Connect, add transfer data
-            if connected_account_id:
-                platform_fee = int(order.amount * cls.platform_fee_percent())
-                params["transfer_data"] = {
-                    "destination": connected_account_id,
-                }
-                params["application_fee_amount"] = platform_fee
+            params["stripe_account"] = profile.stripe_account_id
+            params["automatic_payment_methods"] = {"enabled": True}
+            fee = int(order.amount * cls.platform_fee_percent())
+            if fee > 0:
+                params["application_fee_amount"] = fee
 
             # Create PaymentIntent
             payment_intent = stripe_client.PaymentIntent.create(**params)
@@ -151,6 +148,8 @@ class StripeService:
             return {
                 "payment_intent_id": payment_intent.id,
                 "client_secret": payment_intent.client_secret,
+                "publishable_key": getattr(settings, "STRIPE_PUBLISHABLE_KEY", ""),
+                "stripe_account": profile.stripe_account_id,
                 "amount": order.amount,
                 "currency": order.currency,
             }
@@ -162,6 +161,17 @@ class StripeService:
                 code="payment_intent_failed",
                 stripe_error=e,
             )
+
+    @staticmethod
+    def payment_profile(order):
+        offering = order.offering
+        try:
+            return VendorPaymentProfile.objects.get(
+                sponsor_content_type=offering.sponsor_content_type,
+                sponsor_object_id=offering.sponsor_object_id,
+            )
+        except VendorPaymentProfile.DoesNotExist as exc:
+            raise StripeServiceError("The shop has not connected Stripe.", code="vendor_not_connected") from exc
 
     @classmethod
     def _handle_free_order(cls, order: BazaarOrder) -> Dict[str, Any]:
@@ -184,7 +194,7 @@ class StripeService:
         }
 
     @classmethod
-    def retrieve_payment_intent(cls, payment_intent_id: str) -> Dict[str, Any]:
+    def retrieve_payment_intent(cls, payment_intent_id: str, *, order: BazaarOrder) -> Dict[str, Any]:
         """
         Retrieve a PaymentIntent from Stripe.
 
@@ -197,7 +207,7 @@ class StripeService:
         stripe_client = cls._get_stripe()
 
         try:
-            payment_intent = stripe_client.PaymentIntent.retrieve(payment_intent_id)
+            payment_intent = stripe_client.PaymentIntent.retrieve(payment_intent_id, stripe_account=cls.payment_profile(order).stripe_account_id)
             return {
                 "id": payment_intent.id,
                 "status": payment_intent.status,
@@ -214,7 +224,7 @@ class StripeService:
             )
 
     @classmethod
-    def cancel_payment_intent(cls, payment_intent_id: str) -> bool:
+    def cancel_payment_intent(cls, payment_intent_id: str, *, order: BazaarOrder) -> bool:
         """
         Cancel a PaymentIntent.
 
@@ -227,7 +237,7 @@ class StripeService:
         stripe_client = cls._get_stripe()
 
         try:
-            stripe_client.PaymentIntent.cancel(payment_intent_id)
+            stripe_client.PaymentIntent.cancel(payment_intent_id, stripe_account=cls.payment_profile(order).stripe_account_id)
             logger.info(f"Cancelled PaymentIntent {payment_intent_id}")
             return True
         except stripe.StripeError as e:
@@ -371,6 +381,7 @@ class StripeService:
             if amount is not None:
                 params["amount"] = amount
 
+            params["stripe_account"] = cls.payment_profile(order).stripe_account_id
             refund = stripe_client.Refund.create(**params)
 
             logger.info(f"Created refund {refund.id} for order {order.id}")

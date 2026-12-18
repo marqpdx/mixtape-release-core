@@ -71,13 +71,9 @@ class CreatePaymentIntentView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # Get connected account ID if vendor has one
-        connected_account_id = self._get_vendor_stripe_account(order)
-
         try:
             result = StripeService.create_payment_intent(
                 order=order,
-                connected_account_id=connected_account_id,
             )
             return Response(result)
 
@@ -92,16 +88,6 @@ class CreatePaymentIntentView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def _get_vendor_stripe_account(self, order) -> str | None:
-        """
-        Get the Stripe Connect account ID for the vendor.
-
-        Returns None if vendor doesn't have Stripe Connect set up.
-        """
-        sponsor = order.offering.sponsor
-        if hasattr(sponsor, "stripe_connect_account_id"):
-            return sponsor.stripe_connect_account_id
-        return None
 
 
 class PaymentIntentStatusView(APIView):
@@ -142,7 +128,7 @@ class PaymentIntentStatusView(APIView):
             )
 
         try:
-            result = StripeService.retrieve_payment_intent(payment_intent_id)
+            result = StripeService.retrieve_payment_intent(payment_intent_id, order=order)
             return Response(result)
 
         except StripeServiceError as e:
@@ -204,7 +190,7 @@ class CancelPaymentIntentView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        success = StripeService.cancel_payment_intent(order.stripe_payment_intent_id)
+        success = StripeService.cancel_payment_intent(order.stripe_payment_intent_id, order=order)
 
         if success:
             return Response({
