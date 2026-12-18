@@ -22,10 +22,11 @@ from bazaar.payments.views import (
     PaymentIntentStatusView,
     RefundView,
 )
-from bazaar.payments.webhooks import stripe_webhook
+from bazaar.payments.webhooks import stripe_webhook, stripe_connect_webhook
 
 
 urlpatterns = [
+    path("webhook/connect", stripe_connect_webhook, name="stripe-connect-webhook"),
     path("connect/<uuid:group_id>/onboard", ConnectOnboardingView.as_view(), name="connect-onboarding"),
     # Payment Intent operations
     path(

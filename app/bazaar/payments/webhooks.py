@@ -24,6 +24,10 @@ from typing import Any, Dict, Optional
 import stripe
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from bazaar.models import StripeEvent, BazaarOrder
+from bazaar.services import OrderService
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -42,7 +46,7 @@ class WebhookError(Exception):
         super().__init__(self.message)
 
 
-def verify_webhook_signature(payload: bytes, sig_header: str) -> stripe.Event:
+def verify_webhook_signature(payload: bytes, sig_header: str, *, connect=False) -> stripe.Event:
     """
     Verify Stripe webhook signature and construct event.
 
@@ -56,7 +60,8 @@ def verify_webhook_signature(payload: bytes, sig_header: str) -> stripe.Event:
     Raises:
         WebhookError: If signature verification fails
     """
-    webhook_secret = getattr(settings, "STRIPE_WEBHOOK_SECRET", None)
+    secret_name = "STRIPE_CONNECT_WEBHOOK_SECRET" if connect else "STRIPE_WEBHOOK_SECRET"
+    webhook_secret = getattr(settings, secret_name, None)
 
     if not webhook_secret:
         raise WebhookError(
@@ -79,55 +84,76 @@ def verify_webhook_signature(payload: bytes, sig_header: str) -> stripe.Event:
         raise WebhookError("Invalid signature", status_code=400)
 
 
+def _webhook(request, *, connect):
+    try:
+        event = verify_webhook_signature(request.body, request.META.get("HTTP_STRIPE_SIGNATURE", ""), connect=connect)
+    except WebhookError as exc:
+        return HttpResponse(exc.message, status=exc.status_code)
+    try:
+        route_event(event)
+    except Exception:
+        logger.exception("Webhook processing failed; transaction rolled back for retry")
+        return HttpResponse("Internal error", status=500)
+    return HttpResponse("OK", status=200)
+
+
 @csrf_exempt
 @require_POST
-def stripe_webhook(request: HttpRequest) -> HttpResponse:
-    """
-    Main Stripe webhook endpoint.
+def stripe_webhook(request):
+    return _webhook(request, connect=False)
 
-    POST /api/bazaar/payments/webhook/
 
-    Verifies signature and routes to appropriate handler.
-    """
-    payload = request.body
-    sig_header = request.META.get("HTTP_STRIPE_SIGNATURE", "")
+@csrf_exempt
+@require_POST
+def stripe_connect_webhook(request):
+    return _webhook(request, connect=True)
 
+
+@transaction.atomic
+def route_event(event):
+    # Insert before dispatch. The nested savepoint makes duplicate conflicts safe.
     try:
-        event = verify_webhook_signature(payload, sig_header)
-    except WebhookError as e:
-        return HttpResponse(e.message, status=e.status_code)
-
-    event_type = event.type
-    event_data = event.data.object
-
-    logger.info(f"Processing Stripe webhook: {event_type} ({event.id})")
-
-    # Route to handler
+        with transaction.atomic():
+            record = StripeEvent.objects.create(
+                event_id=event["id"], type=event["type"],
+                account=event.get("account") or "", livemode=event.get("livemode", False),
+            )
+    except IntegrityError:
+        if StripeEvent.objects.filter(event_id=event["id"]).exists():
+            return
+        raise
+    data = event["data"]["object"]
     handlers = {
         "payment_intent.succeeded": handle_payment_intent_succeeded,
         "payment_intent.payment_failed": handle_payment_intent_failed,
         "charge.refunded": handle_charge_refunded,
+        "charge.dispute.created": handle_charge_dispute_created,
         "account.updated": handle_account_updated,
     }
-
-    handler = handlers.get(event_type)
-
-    if handler:
-        try:
-            handler(event_data)
-            logger.info(f"Successfully processed {event_type}")
-        except StripeServiceError as e:
-            logger.error(f"Service error processing {event_type}: {e.message}")
-            # Return 200 to prevent Stripe retries for business logic errors
-            return HttpResponse(f"Error: {e.message}", status=200)
-        except Exception as e:
-            logger.exception(f"Unexpected error processing {event_type}: {e}")
-            # Return 500 so Stripe will retry
-            return HttpResponse("Internal error", status=500)
-    else:
-        logger.info(f"Unhandled event type: {event_type}")
-
-    return HttpResponse("OK", status=200)
+    handler = handlers.get(event["type"])
+    try:
+        with transaction.atomic():
+            if event["type"].startswith(("payment_intent.", "charge.")) and handler:
+                intent_id = data.get("id") if event["type"].startswith("payment_intent.") else data.get("payment_intent")
+                order = BazaarOrder.objects.select_for_update().filter(
+                    stripe_payment_intent_id=intent_id, deleted_at__isnull=True,
+                ).first() if intent_id else None
+                if order is None:
+                    logger.info("No Bazaar order for Stripe event %s", record.event_id)
+                    handler = None
+                elif not record.account or StripeService.payment_profile(order).stripe_account_id != record.account:
+                    logger.error("Stripe merchant mismatch: event=%s order=%s account=%s",
+                                 record.event_id, order.pk, record.account)
+                    raise StripeServiceError("merchant mismatch", code="merchant_mismatch")
+            if event["type"] == "account.updated" and record.account and record.account != data.get("id"):
+                raise StripeServiceError("merchant mismatch in account update", code="merchant_mismatch")
+            if handler:
+                handler(data)
+    except StripeServiceError as exc:
+        record.error = f"{exc.code}: {exc.message}"
+        logger.error("Stripe event %s rejected: %s", record.event_id, record.error)
+    record.processed_at = timezone.now()
+    record.save(update_fields=["processed_at", "error"])
 
 
 # -----------------------------------------------------------------------------
@@ -142,7 +168,7 @@ def handle_payment_intent_succeeded(payment_intent: Dict[str, Any]) -> None:
     Updates order status and triggers fulfillment.
     """
     payment_intent_id = payment_intent.get("id")
-    charge_id = None
+    charge_id = payment_intent.get("latest_charge")
 
     # Get charge ID from the latest charge
     charges = payment_intent.get("charges", {})
@@ -253,3 +279,13 @@ def handle_checkout_session_completed(session: Dict[str, Any]) -> None:
         StripeService.handle_payment_success(
             payment_intent_id=payment_intent_id,
         )
+
+
+def handle_charge_dispute_created(dispute):
+    order = BazaarOrder.objects.select_for_update().filter(
+        stripe_payment_intent_id=dispute.get("payment_intent"), deleted_at__isnull=True,
+    ).first()
+    if order:
+        message = f"Stripe dispute {dispute.get('id')}: {dispute.get('reason', 'unspecified')}"
+        logger.error("%s (order %s)", message, order.pk)
+        OrderService.add_vendor_note(order, message)
