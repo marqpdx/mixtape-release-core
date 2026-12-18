@@ -288,3 +288,19 @@ class RefundView(APIView):
     def _is_vendor(self, user, order) -> bool:
         """Check if user is the vendor for this order."""
         return can_manage_sales(user, order.offering.sponsor)
+
+
+class ConnectOnboardingView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, group_id):
+        from django.shortcuts import get_object_or_404
+        from groups.models import Group
+
+        sponsor = get_object_or_404(Group, pk=group_id, deleted_at__isnull=True)
+        if not can_manage_sales(request.user, sponsor):
+            return Response({"error": "Only the shop owner can manage payments"}, status=403)
+        try:
+            return Response(StripeService.create_connect_account(sponsor, request.user))
+        except StripeServiceError as exc:
+            return Response({"error": exc.message, "code": exc.code}, status=400)

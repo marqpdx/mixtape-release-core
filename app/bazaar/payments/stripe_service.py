@@ -26,7 +26,9 @@ import stripe
 from django.conf import settings
 from django.db import transaction
 
-from bazaar.models import BazaarOffering, BazaarOrder
+from bazaar.models import BazaarOffering, BazaarOrder, VendorPaymentProfile
+from django.contrib.contenttypes.models import ContentType
+from django.utils import timezone
 from bazaar.constants import OrderStatus
 from bazaar.services import OrderService, FulfillmentService
 from bazaar.services.validation import BazaarValidationError
@@ -53,8 +55,12 @@ class StripeService:
     Configure Stripe API key in settings.STRIPE_SECRET_KEY.
     """
 
-    # Platform fee percentage (e.g., 0.05 = 5%)
-    PLATFORM_FEE_PERCENT = Decimal("0.05")
+    @staticmethod
+    def platform_fee_percent():
+        fee = Decimal(str(getattr(settings, "BAZAAR_PLATFORM_FEE_PERCENT", 0)))
+        if not fee.is_finite() or not 0 <= fee <= 1:
+            raise StripeServiceError("Platform fee must be a fraction between 0 and 1.", code="invalid_platform_fee")
+        return fee
 
     @classmethod
     def _get_stripe(cls):
@@ -127,7 +133,7 @@ class StripeService:
 
             # If using Stripe Connect, add transfer data
             if connected_account_id:
-                platform_fee = int(order.amount * cls.PLATFORM_FEE_PERCENT)
+                platform_fee = int(order.amount * cls.platform_fee_percent())
                 params["transfer_data"] = {
                     "destination": connected_account_id,
                 }
@@ -388,49 +394,57 @@ class StripeService:
     # -------------------------------------------------------------------------
 
     @classmethod
-    def create_connect_account(cls, vendor_email: str, vendor_type: str = "standard") -> Dict[str, Any]:
-        """
-        Create a Stripe Connect account for a vendor.
-
-        Args:
-            vendor_email: Vendor's email address
-            vendor_type: "standard", "express", or "custom"
-
-        Returns:
-            Connect account data with onboarding link
-        """
-        stripe_client = cls._get_stripe()
-
+    @transaction.atomic
+    def create_connect_account(cls, sponsor, owner):
+        # Lock the shop, including its first onboarding, to avoid duplicate accounts.
+        sponsor = type(sponsor).objects.select_for_update().get(pk=sponsor.pk)
+        ct = ContentType.objects.get_for_model(sponsor)
+        profile = VendorPaymentProfile.objects.filter(
+            sponsor_content_type=ct, sponsor_object_id=sponsor.pk,
+        ).first()
+        sdk = cls._get_stripe()
         try:
-            account = stripe_client.Account.create(
-                type=vendor_type,
-                email=vendor_email,
-                capabilities={
-                    "card_payments": {"requested": True},
-                    "transfers": {"requested": True},
-                },
+            if profile is None:
+                account = sdk.Account.create(
+                    type="standard", email=owner.email,
+                    idempotency_key=f"bazaar-connect-{sponsor.pk}",
+                )
+                profile = VendorPaymentProfile.objects.create(
+                    sponsor=sponsor, stripe_account_id=account.id,
+                )
+            counter = f"{settings.FRONTEND_URL.rstrip('/')}/groups/{sponsor.slug}/counter/payments"
+            link = sdk.AccountLink.create(
+                account=profile.stripe_account_id, refresh_url=counter,
+                return_url=counter, type="account_onboarding",
             )
+            return {"account_id": profile.stripe_account_id, "onboarding_url": link.url}
+        except stripe.StripeError as exc:
+            raise StripeServiceError(str(exc), code="connect_account_failed") from exc
 
-            # Create onboarding link
-            account_link = stripe_client.AccountLink.create(
-                account=account.id,
-                refresh_url=f"{settings.FRONTEND_URL}/vendor/stripe/refresh",
-                return_url=f"{settings.FRONTEND_URL}/vendor/stripe/complete",
-                type="account_onboarding",
-            )
-
-            return {
-                "account_id": account.id,
-                "onboarding_url": account_link.url,
-            }
-
-        except stripe.StripeError as e:
-            logger.error(f"Stripe error creating Connect account: {e}")
-            raise StripeServiceError(
-                f"Failed to create vendor account: {str(e)}",
-                code="connect_account_failed",
-                stripe_error=e,
-            )
+    @classmethod
+    @transaction.atomic
+    def update_connect_account(cls, account):
+        profile = VendorPaymentProfile.objects.select_for_update().filter(
+            stripe_account_id=account.get("id"),
+        ).first()
+        if profile is None:
+            return
+        for field in ("charges_enabled", "payouts_enabled", "details_submitted"):
+            setattr(profile, field, bool(account.get(field, False)))
+        if profile.details_submitted and profile.apple_pay_domain_registered_at is None:
+            domain = getattr(settings, "BAZAAR_SHOPFRONT_DOMAIN", "")
+            if not domain:
+                raise StripeServiceError("Set BAZAAR_SHOPFRONT_DOMAIN before completing onboarding.",
+                                         code="shopfront_domain_not_configured")
+            try:
+                cls._get_stripe().PaymentMethodDomain.create(
+                    domain_name=domain, stripe_account=profile.stripe_account_id,
+                    idempotency_key=f"bazaar-domain-{profile.stripe_account_id}-{domain}",
+                )
+            except stripe.StripeError as exc:
+                raise StripeServiceError(str(exc), code="domain_registration_failed") from exc
+            profile.apple_pay_domain_registered_at = timezone.now()
+        profile.save()
 
     @classmethod
     def get_connect_account_status(cls, account_id: str) -> Dict[str, Any]:

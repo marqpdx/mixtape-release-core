@@ -229,20 +229,7 @@ def handle_account_updated(account: Dict[str, Any]) -> None:
 
     Updates vendor's payment capability status.
     """
-    account_id = account.get("id")
-    charges_enabled = account.get("charges_enabled", False)
-    payouts_enabled = account.get("payouts_enabled", False)
-    details_submitted = account.get("details_submitted", False)
-
-    logger.info(
-        f"Account updated: {account_id}, "
-        f"charges_enabled={charges_enabled}, "
-        f"payouts_enabled={payouts_enabled}"
-    )
-
-    # TODO: Update vendor's payment status in the database
-    # This would require a VendorPaymentProfile model or similar
-    # For now, just log the status change
+    StripeService.update_connect_account(account)
 
 
 # -----------------------------------------------------------------------------

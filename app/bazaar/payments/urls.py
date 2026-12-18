@@ -17,6 +17,7 @@ from django.urls import path
 
 from bazaar.payments.views import (
     CancelPaymentIntentView,
+    ConnectOnboardingView,
     CreatePaymentIntentView,
     PaymentIntentStatusView,
     RefundView,
@@ -25,6 +26,7 @@ from bazaar.payments.webhooks import stripe_webhook
 
 
 urlpatterns = [
+    path("connect/<uuid:group_id>/onboard", ConnectOnboardingView.as_view(), name="connect-onboarding"),
     # Payment Intent operations
     path(
         "create-intent",
