@@ -74,7 +74,7 @@ def verify_webhook_signature(payload: bytes, sig_header: str) -> stripe.Event:
     except ValueError as e:
         logger.error(f"Invalid webhook payload: {e}")
         raise WebhookError("Invalid payload", status_code=400)
-    except stripe.error.SignatureVerificationError as e:
+    except stripe.SignatureVerificationError as e:
         logger.error(f"Invalid webhook signature: {e}")
         raise WebhookError("Invalid signature", status_code=400)
 

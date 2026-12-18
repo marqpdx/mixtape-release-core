@@ -66,6 +66,13 @@ class StripeService:
                 code="stripe_not_configured",
             )
         stripe.api_key = api_key
+        api_version = getattr(settings, "STRIPE_API_VERSION", "2025-12-15.clover")
+        if not api_version:
+            raise StripeServiceError(
+                "Set STRIPE_API_VERSION to an explicit Stripe API version.",
+                code="stripe_api_version_not_configured",
+            )
+        stripe.api_version = api_version
         return stripe
 
     # -------------------------------------------------------------------------
@@ -142,7 +149,7 @@ class StripeService:
                 "currency": order.currency,
             }
 
-        except stripe.error.StripeError as e:
+        except stripe.StripeError as e:
             logger.error(f"Stripe error creating PaymentIntent: {e}")
             raise StripeServiceError(
                 f"Failed to create payment: {e.user_message or str(e)}",
@@ -192,7 +199,7 @@ class StripeService:
                 "currency": payment_intent.currency,
                 "metadata": payment_intent.metadata,
             }
-        except stripe.error.StripeError as e:
+        except stripe.StripeError as e:
             logger.error(f"Stripe error retrieving PaymentIntent: {e}")
             raise StripeServiceError(
                 f"Failed to retrieve payment: {str(e)}",
@@ -217,7 +224,7 @@ class StripeService:
             stripe_client.PaymentIntent.cancel(payment_intent_id)
             logger.info(f"Cancelled PaymentIntent {payment_intent_id}")
             return True
-        except stripe.error.StripeError as e:
+        except stripe.StripeError as e:
             logger.error(f"Stripe error cancelling PaymentIntent: {e}")
             return False
 
@@ -368,7 +375,7 @@ class StripeService:
                 "status": refund.status,
             }
 
-        except stripe.error.StripeError as e:
+        except stripe.StripeError as e:
             logger.error(f"Stripe error creating refund: {e}")
             raise StripeServiceError(
                 f"Failed to create refund: {e.user_message or str(e)}",
@@ -417,7 +424,7 @@ class StripeService:
                 "onboarding_url": account_link.url,
             }
 
-        except stripe.error.StripeError as e:
+        except stripe.StripeError as e:
             logger.error(f"Stripe error creating Connect account: {e}")
             raise StripeServiceError(
                 f"Failed to create vendor account: {str(e)}",
@@ -449,7 +456,7 @@ class StripeService:
                 "requirements": account.requirements,
             }
 
-        except stripe.error.StripeError as e:
+        except stripe.StripeError as e:
             logger.error(f"Stripe error retrieving Connect account: {e}")
             raise StripeServiceError(
                 f"Failed to retrieve vendor account: {str(e)}",
