@@ -439,6 +439,10 @@ app.conf.beat_schedule = {
         "task": "writing.tasks.publish_scheduled_leaf_placements",
         "schedule": 60.0,
     },
+    "publish-due-follow-notifications": {
+        "task": "writing.tasks.publish_due_follow_notifications",
+        "schedule": 60.0,
+    },
     "collect-postgres-snapshot": {
         "task": "ops.tasks.collect_postgres_snapshot",
         "schedule": 60.0,

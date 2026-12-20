@@ -378,22 +378,44 @@ class Follow(BaseModel):
     )
     following = models.ForeignKey(
         User, on_delete=models.CASCADE, related_name="followers",
-        help_text="The user being followed",
+        help_text="The user being followed", null=True, blank=True,
     )
+    followed_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name='+')
+    followed_object_id = models.UUIDField()
+    followed = GenericForeignKey('followed_content_type', 'followed_object_id')
+    daily_cap = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta(BaseModel.Meta):
         unique_together = [("follower", "following")]
+        constraints = [
+            models.UniqueConstraint(fields=['follower', 'followed_content_type', 'followed_object_id'],
+                                    name='follow_target_unique'),
+            models.CheckConstraint(condition=~models.Q(follower=models.F('following')),
+                                   name='follow_not_self'),
+            models.CheckConstraint(condition=models.Q(daily_cap__isnull=True) | models.Q(daily_cap__gt=0),
+                                   name='follow_cap_positive'),
+        ]
         indexes = [
             models.Index(fields=["follower", "created_at"]),
             models.Index(fields=["following", "created_at"]),
         ]
 
     def clean(self):
-        if self.follower_id == self.following_id:
-            from django.core.exceptions import ValidationError
+        from django.core.exceptions import ValidationError
+        from groups.models import Group
+        target = self.followed
+        if not isinstance(target, (User, Group)):
+            raise ValidationError("Follow a member or a Group.")
+        if isinstance(target, User) and self.follower_id == target.pk:
             raise ValidationError("Cannot follow yourself.")
 
     def save(self, *args, **kwargs):
+        if self.following_id and not self.followed_content_type_id:
+            self.followed_content_type = ContentType.objects.get_for_model(User)
+            self.followed_object_id = self.following_id
+        if self.followed_content_type_id:
+            user_ct = ContentType.objects.get_for_model(User)
+            self.following_id = self.followed_object_id if self.followed_content_type_id == user_ct.pk else None
         self.clean()
         super().save(*args, **kwargs)
 

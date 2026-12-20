@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from fundamentals.models import Follow
+from fundamentals.services.follow_service import is_following
 from writing.models import LeafPlacement
 
 from .serializers import LeafPlacementSerializer
@@ -71,10 +72,7 @@ class PersonalStorylineFeedView(APIView):
         viewer = request.user
 
         if viewer.id != target_user.id:
-            is_following = Follow.objects.filter(
-                follower=viewer, following=target_user
-            ).exists()
-            if not is_following:
+            if not is_following(follower=viewer, target=target_user):
                 raise PermissionDenied(
                     "You must follow this user to view their personal storyline."
                 )

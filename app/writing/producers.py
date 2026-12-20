@@ -20,48 +20,14 @@ from activity.producers import (
 
 def on_leaf_appeared(placement):
     """Notify followers of the target when a placement becomes active."""
-    from django.contrib.auth import get_user_model
     if placement.status != 'active' or placement.appeared_at is None:
         return
-    leaf, author = placement.leaf, placement.placed_by
-
-    # Get users who follow this author — they should see the notification
     from fundamentals.models import Follow
-    follower_ids = list(
-        Follow.objects.filter(
-            following_id=placement.target_object_id,
-            deleted_at__isnull=True,
-        ).values_list("follower_id", flat=True)
-    ) if placement.target_content_type.model_class() == get_user_model() else []
-
-    if not follower_ids:
-        return
-
-    at = _ensure_activity_type(
-        code="storyline.leaf.published",
-        label="New Storyline Post",
-        default_channel="activity",
-        default_priority="normal",
-        suppressible=True,
-    )
-    _create_action_and_outbox(
-        actor_content_type=_ct(author),
-        actor_id=_id(author),
-        actor_label="user",
-        object_content_type=_ct(leaf),
-        object_id=_id(leaf),
-        activity_type=at,
-        verb="appeared",
-        activity_code=at.code,
-        channel="activity",
-        priority=at.default_priority,
-        audience={"type": "users", "ids": [str(uid) for uid in follower_ids]},
-        metadata={"leaf_kind": leaf.kind, "is_reference": leaf.is_reference,
-                  "placement_id": str(placement.pk)},
-        dedupe_key=f"leaf-appeared:{placement.pk}",
-        aggregate_key=f"leaf-appeared:{placement.pk}",
-        occurs_at=placement.appeared_at,
-    )
+    from writing.follow_feed import notify_follow
+    follows = Follow.objects.filter(followed_content_type=placement.target_content_type,
+        followed_object_id=placement.target_object_id, deleted_at__isnull=True)
+    for follow_id in follows.values_list('pk', flat=True).iterator():
+        notify_follow(follow_id)
 
 
 def on_follow_created(*, follower, target):

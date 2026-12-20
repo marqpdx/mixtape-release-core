@@ -739,6 +739,8 @@ class LeafCommentSerializer(serializers.ModelSerializer):
 
 
 class LeafSerializer(serializers.ModelSerializer):
+    appearance_id = serializers.SerializerMethodField()
+    appeared_at = serializers.SerializerMethodField()
     author = LeafAuthorSerializer(read_only=True)
     is_reference = serializers.BooleanField(read_only=True)
     comment_count = serializers.SerializerMethodField()
@@ -756,12 +758,21 @@ class LeafSerializer(serializers.ModelSerializer):
             "source_content_type", "source_object_id", "source_type", "source_title",
             "is_reference", "visibility", "published_at",
             "created_at", "updated_at", "comment_count", "sponsor_content_type", "sponsor_object_id",
+            "appearance_id", "appeared_at",
         ]
         read_only_fields = [
             "id", "author", "origin_seed", "promoted_to",
             "source_content_type", "source_object_id",
             "is_reference", "published_at", "created_at", "updated_at", "sponsor_content_type", "sponsor_object_id",
         ]
+
+    def get_appearance_id(self, obj):
+        appearance = getattr(obj, '_feed_appearance', None)
+        return str(appearance[0]) if appearance else None
+
+    def get_appeared_at(self, obj):
+        appearance = getattr(obj, '_feed_appearance', None)
+        return appearance[1].isoformat() if appearance else None
 
     def get_image_file(self, obj):
         if obj.image_file:

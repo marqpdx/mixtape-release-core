@@ -7,6 +7,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from fundamentals.models import Follow
+from groups.models import Group
+from fundamentals.services.follow_service import follow_target
 from fundamentals.services.follow_service import (
     follow_user,
     unfollow_user,
@@ -27,14 +29,17 @@ class FollowUserView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get("user_id")
+        user_id = request.data.get("target_id") or request.data.get("user_id")
         if not user_id:
             return Response({"error": "user_id is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        target = get_object_or_404(User, pk=user_id)
+        token = request.data.get('target_type', 'user')
+        if token not in ('user', 'member', 'group'):
+            return Response({'error': 'Unknown follow target type'}, status=400)
+        target = get_object_or_404(Group if token == 'group' else User, pk=user_id)
 
         try:
-            follow, created = follow_user(follower=request.user, target=target)
+            follow, created = follow_target(follower=request.user, target=target)
         except FollowError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -52,7 +57,7 @@ class UnfollowUserView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def delete(self, request, user_id):
-        target = get_object_or_404(User, pk=user_id)
+        target = get_object_or_404(Group if request.query_params.get('target_type') == 'group' else User, pk=user_id)
         removed = unfollow_user(follower=request.user, target=target)
         if not removed:
             return Response({"error": "Not following this user"}, status=status.HTTP_404_NOT_FOUND)
@@ -69,16 +74,21 @@ class FollowingListView(generics.ListAPIView):
         follows = Follow.objects.filter(
             follower=request.user,
             deleted_at__isnull=True,
-        ).select_related("following", "following__profile").order_by("-created_at")
+        ).prefetch_related('followed').order_by("-created_at")
 
         results = []
         for f in follows:
-            user = f.following
+            user = f.followed
+            if user is None:
+                continue
             results.append({
                 "id": str(f.id),
                 "user_id": str(user.id),
-                "username": user.username,
-                "display_name": user.get_full_name() or user.username,
+                "username": getattr(user, 'username', None),
+                "display_name": user.title if isinstance(user, Group) else (user.get_full_name() or user.username),
+                "target_type": 'group' if isinstance(user, Group) else 'user',
+                "target_id": str(user.pk),
+                "daily_cap": f.daily_cap,
                 "followed_at": f.created_at.isoformat(),
             })
 
@@ -92,7 +102,7 @@ class FollowStatusView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, user_id):
-        target = get_object_or_404(User, pk=user_id)
+        target = get_object_or_404(Group if request.query_params.get('target_type') == 'group' else User, pk=user_id)
         return Response({
             "is_following": is_following(follower=request.user, target=target),
             "followers_count": get_followers_count(target),

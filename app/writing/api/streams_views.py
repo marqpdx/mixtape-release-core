@@ -17,12 +17,10 @@ class StreamsView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        following_ids = get_following_ids(self.request.user)
-        return Leaf.objects.filter(
-            author_id__in=following_ids,
-            visibility="public",
-            published_at__isnull=False,
-            deleted_at__isnull=True,
-        ).select_related(
-            "author", "author__profile", "source_content_type", "image_file", "audio_file",
-        ).order_by("-published_at")
+        from writing.follow_feed import stream_leaves
+        return stream_leaves(self.request.user)
+
+    def filter_queryset(self, queryset):
+        # The feed is already scoped and ordered by release time; it is a list
+        # because a repost can legitimately contain the same Leaf twice.
+        return queryset

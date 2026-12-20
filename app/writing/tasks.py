@@ -36,6 +36,16 @@ def publish_scheduled_leaf_placements():
 
 
 @shared_task(queue="polling")
+def publish_due_follow_notifications():
+    from fundamentals.models import Follow
+    from writing.follow_feed import notify_follow
+    count = 0
+    for follow_id in Follow.objects.filter(deleted_at__isnull=True).values_list('pk', flat=True).iterator():
+        count += notify_follow(follow_id)
+    return {'notified': count}
+
+
+@shared_task(queue="polling")
 def publish_scheduled_pieces():
     """
     Beat task: flip WritingPieces from status='scheduled' to 'published'

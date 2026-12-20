@@ -76,6 +76,6 @@ class LeafSchedulingTests(TestCase):
         Follow.objects.create(follower=reader, following=self.user)
         placement = self.placement()
         on_leaf_appeared(placement)
-        action = Action.objects.get(dedupe_key=f'leaf-appeared:{placement.pk}')
+        action = Action.objects.get(activity_code='storyline.leaf.published', object_id=str(self.leaf.pk))
         self.assertEqual(action.audience, {'type': 'users', 'ids': [str(reader.pk)]})
         self.assertEqual(action.channel, 'activity')
