@@ -465,6 +465,19 @@ LANGUAGE_CODE = "en-us"
 
 TIME_ZONE = "UTC"
 
+# Commons pilot: the CTO/L supplies the real centre and bounds. These are
+# explicit placeholders; Lens reads remain empty until placeholder is false.
+COMMONS_DEFAULT_AREA = 'portland'
+COMMONS_AREAS = {
+    'portland': {
+        'name': 'Crossroads Commons: Portland',
+        'centre': [0.0, 0.0],
+        'bounds': [[0.0, 0.0], [0.0, 0.0]],
+        'timezone': 'America/Los_Angeles',
+        'placeholder': True,
+    },
+}
+
 USE_I18N = True
 
 USE_TZ = True
