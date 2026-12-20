@@ -6,7 +6,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.db import models
+from django.db import models, transaction
 
 from fundamentals.bases import BaseModel
 from fundamentals.mixins import RichBodyMixin
@@ -103,12 +103,26 @@ class CommonsItem(BaseContent):
     founder = models.CharField(max_length=255, blank=True, default="")
 
     class Meta(BaseContent.Meta):
+        constraints = BaseContent.Meta.constraints + [models.UniqueConstraint(
+            fields=['sponsor_content_type', 'sponsor_object_id', 'place'],
+            condition=models.Q(deleted_at__isnull=True), name='commons_live_sponsor_place_unique',
+        )]
         indexes = BaseContent.Meta.indexes + [
             models.Index(fields=["item_type"]),
         ]
 
     def __str__(self):
         return self.title or f"CommonsItem {self.pk}"
+
+    def save(self, *args, **kwargs):
+        if self.place_id and self.deleted_at is None:
+            from tapestry.models import Place
+            from .services import validate_shop_place
+            with transaction.atomic():
+                Place.objects.select_for_update().get(pk=self.place_id)
+                validate_shop_place(self)
+                return super().save(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
 
 # ============================================================================

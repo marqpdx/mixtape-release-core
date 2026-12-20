@@ -98,6 +98,18 @@ def close_leaf(*, leaf, library_only=False, occurred_at=None):
         return leaf
 
     if not library_only and leaf.place_id is None:
+        from groups.models import Group
+        from .models import CommonsItem
+        if isinstance(leaf.sponsor, Group):
+            entries = list(CommonsItem.objects.filter(
+                sponsor_content_type=leaf.sponsor_content_type, sponsor_object_id=leaf.sponsor_object_id,
+                deleted_at__isnull=True,
+            ).select_related('place')[:2])
+            if len(entries) != 1 or entries[0].place is None:
+                raise LeafServiceError('The shop needs exactly one live map entry with a Place.')
+            leaf.place = entries[0].place
+
+    if not library_only and leaf.place_id is None:
         raise LeafServiceError(
             "A Leaf shared to Commons needs a Place before it can close."
         )
@@ -109,5 +121,5 @@ def close_leaf(*, leaf, library_only=False, occurred_at=None):
     if not library_only and leaf.published_at is None:
         leaf.published_at = timezone.now()
 
-    leaf.save(update_fields=["library_only", "state", "occurred_at", "published_at", "updated_at"])
+    leaf.save(update_fields=["library_only", "state", "occurred_at", "published_at", "place", "updated_at"])
     return leaf
