@@ -11,10 +11,13 @@ from rest_framework import generics, permissions, status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from django.contrib.auth import get_user_model
+from groups.models import Group
+from commons.access import CanActForLeaf, can_act_for_leaf, can_act_for_sponsor, leaf_access_scope
 
 from files.models import StoredFile
 from utils.shared.contenttypes import resolve_content_type
-from writing.api.permissions import IsAuthorOrStaff
 from writing.models import Seed
 from commons.models import Leaf
 from writing.services import (
@@ -35,6 +38,26 @@ ALLOWED_IMAGE_MIME = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 MAX_LEAF_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
+def requested_sponsor(user, data):
+    token, sponsor_id = data.get('sponsor_type'), data.get('sponsor_id')
+    if not token and not sponsor_id:
+        return user
+    if not token or not sponsor_id:
+        raise ValidationError('Provide both sponsor_type and sponsor_id.')
+    model = Group if token == 'group' else get_user_model()
+    sponsor = get_object_or_404(model, pk=sponsor_id)
+    if not can_act_for_sponsor(user, sponsor):
+        raise PermissionDenied('You cannot act for this Leaf sponsor.')
+    return sponsor
+
+
+def owned_leaf(user, **lookup):
+    leaf = get_object_or_404(Leaf, **lookup)
+    if not can_act_for_leaf(user, leaf):
+        raise PermissionDenied('You cannot act for this Leaf sponsor.')
+    return leaf
+
+
 class LeafListCreateView(generics.ListCreateAPIView):
     """
     GET  /api/writing/leaves         → list own Storyline leaves
@@ -51,7 +74,7 @@ class LeafListCreateView(generics.ListCreateAPIView):
         user = self.request.user
         drafts = self.request.query_params.get("drafts") == "true"
         qs = Leaf.objects.filter(
-            author=user,
+            leaf_access_scope(user),
             deleted_at__isnull=True,
             published_at__isnull=drafts,
         ).select_related("author", "author__profile", "source_content_type", "image_file", "audio_file")
@@ -75,6 +98,7 @@ class LeafListCreateView(generics.ListCreateAPIView):
 
         leaf = quick_post_leaf(
             author=request.user,
+            sponsor=requested_sponsor(request.user, data),
             body_text=data.get("body_text", ""),
             body_json=data.get("body_json"),
             kind=data.get("kind", "text"),
@@ -93,7 +117,7 @@ class LeafDetailView(generics.RetrieveUpdateDestroyAPIView):
     GET/PUT/DELETE /api/writing/leaves/<uuid:pk>
     """
     serializer_class = LeafSerializer
-    permission_classes = [permissions.IsAuthenticated, IsAuthorOrStaff]
+    permission_classes = [permissions.IsAuthenticated, CanActForLeaf]
 
     def get_queryset(self):
         return Leaf.objects.filter(deleted_at__isnull=True).select_related(
@@ -124,6 +148,7 @@ class LeafReferenceCreateView(APIView):
 
         leaf = create_reference_leaf(
             author=request.user,
+            sponsor=requested_sponsor(request.user, data),
             source_object=source_obj,
             caption=data.get("caption", ""),
         )
@@ -158,7 +183,7 @@ class LeafPromoteView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk):
-        leaf = get_object_or_404(Leaf, pk=pk, author=request.user)
+        leaf = owned_leaf(request.user, pk=pk, deleted_at__isnull=True)
         try:
             wc = promote_leaf_to_working_copy(
                 leaf=leaf,
@@ -240,7 +265,7 @@ class LeafPublishView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk):
-        leaf = get_object_or_404(Leaf, pk=pk, author=request.user, deleted_at__isnull=True)
+        leaf = owned_leaf(request.user, pk=pk, deleted_at__isnull=True)
         if leaf.published_at:
             return Response(
                 {"detail": "Leaf is already published."},

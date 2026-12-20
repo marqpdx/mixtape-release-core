@@ -1,5 +1,6 @@
 # apps/writing/services.py
 from django.db import transaction
+from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
 
 from .models import Seed, WritingPiece, WorkingDocument
@@ -140,13 +141,18 @@ def promote_seed_to_leaf(*, seed: Seed, author):
 @transaction.atomic
 def quick_post_leaf(*, author, body_text="", body_json=None, kind="text",
                     audio_file=None, image_file=None, link_url=None,
-                    publish=True):
+                    publish=True, sponsor=None):
     """
     Create a Leaf directly from the Composer.
     Creates a Seed for provenance, then creates a Leaf.
     If publish=False, the Leaf is saved as a draft (published_at=None).
     """
     from commons.models import Leaf
+
+    from commons.access import can_act_for_sponsor
+    sponsor = sponsor if sponsor is not None else author
+    if not can_act_for_sponsor(author, sponsor):
+        raise PromotionError("Not allowed to create a Leaf for this sponsor.")
 
     # Create a Seed for provenance
     seed = Seed.objects.create(
@@ -162,6 +168,7 @@ def quick_post_leaf(*, author, body_text="", body_json=None, kind="text",
     leaf = Leaf.objects.create(
         author=author,
         body_text=body_text,
+        sponsor=sponsor,
         body_json=body_json,
         kind=kind,
         origin_seed=seed,
@@ -174,18 +181,23 @@ def quick_post_leaf(*, author, body_text="", body_json=None, kind="text",
 
 
 @transaction.atomic
-def create_reference_leaf(*, author, source_object, caption="", image_file=None):
+def create_reference_leaf(*, author, source_object, caption="", image_file=None, sponsor=None):
     """
     Create a reference Leaf — a curated card pointing to other content.
     The author writes original commentary (not copied from source).
     """
     from commons.models import Leaf
 
+    from commons.access import can_act_for_sponsor
+    sponsor = sponsor if sponsor is not None else author
+    if not can_act_for_sponsor(author, sponsor):
+        raise PromotionError("Not allowed to create a Leaf for this sponsor.")
     ct = ContentType.objects.get_for_model(source_object)
 
     leaf = Leaf.objects.create(
         author=author,
         caption=caption,
+        sponsor=sponsor,
         kind="text",
         source_content_type=ct,
         source_object_id=source_object.pk,
@@ -204,7 +216,8 @@ def promote_leaf_to_working_copy(*, leaf, author, extra_meta: dict | None = None
     from commons.models import Leaf
     from .models import WorkingDocument
 
-    if leaf.author_id != author.id:
+    from commons.access import can_act_for_leaf
+    if not can_act_for_leaf(author, leaf):
         raise PromotionError("Not allowed to promote this leaf.")
     if leaf.promoted_to_id:
         return leaf.promoted_to

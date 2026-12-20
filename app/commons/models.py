@@ -132,6 +132,9 @@ class Leaf(RichBodyMixin, BaseModel):
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="leaves"
     )
+    sponsor_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name='+')
+    sponsor_object_id = models.UUIDField()
+    sponsor = GenericForeignKey('sponsor_content_type', 'sponsor_object_id')
 
     # Content (body_json + body_text from RichBodyMixin)
     body_json = models.JSONField(
@@ -237,6 +240,12 @@ class Leaf(RichBodyMixin, BaseModel):
     @property
     def is_reference(self):
         return self.source_content_type_id is not None
+
+    def save(self, *args, **kwargs):
+        # Existing member-only callers keep their previous ownership semantics.
+        if self._state.adding and not self.sponsor_content_type_id and not self.sponsor_object_id:
+            self.sponsor = self.author
+        return super().save(*args, **kwargs)
 
     @property
     def is_published(self):

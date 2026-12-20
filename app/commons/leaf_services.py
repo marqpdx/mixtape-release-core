@@ -28,10 +28,15 @@ def detect_music_provider(music_link: str) -> str:
 
 
 @transaction.atomic
-def open_leaf(*, author, place=None, kind="text", visibility="public"):
+def open_leaf(*, author, place=None, kind="text", visibility="public", sponsor=None):
     """Start an open Leaf. Add content with add_entry; finish with close_leaf."""
+    from .access import can_act_for_sponsor
+    sponsor = sponsor if sponsor is not None else author
+    if not can_act_for_sponsor(author, sponsor):
+        raise LeafServiceError("Not allowed to create a Leaf for this sponsor.")
     return Leaf.objects.create(
         author=author,
+        sponsor=sponsor,
         place=place,
         kind=kind,
         visibility=visibility,

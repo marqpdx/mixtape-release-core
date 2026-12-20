@@ -755,12 +755,12 @@ class LeafSerializer(serializers.ModelSerializer):
             "audio_file", "image_file", "link_url", "link_preview",
             "source_content_type", "source_object_id", "source_type", "source_title",
             "is_reference", "visibility", "published_at",
-            "created_at", "updated_at", "comment_count",
+            "created_at", "updated_at", "comment_count", "sponsor_content_type", "sponsor_object_id",
         ]
         read_only_fields = [
             "id", "author", "origin_seed", "promoted_to",
             "source_content_type", "source_object_id",
-            "is_reference", "published_at", "created_at", "updated_at",
+            "is_reference", "published_at", "created_at", "updated_at", "sponsor_content_type", "sponsor_object_id",
         ]
 
     def get_image_file(self, obj):
@@ -802,6 +802,8 @@ class LeafCreateSerializer(serializers.Serializer):
     link_url = serializers.URLField(required=False, allow_null=True)
     image_file = serializers.UUIDField(required=False, allow_null=True)
     publish = serializers.BooleanField(required=False, default=True)
+    sponsor_type = serializers.ChoiceField(choices=['user', 'member', 'group'], required=False)
+    sponsor_id = serializers.UUIDField(required=False)
 
 
 class ReferenceLeafCreateSerializer(serializers.Serializer):
@@ -809,6 +811,8 @@ class ReferenceLeafCreateSerializer(serializers.Serializer):
     source_content_type = serializers.CharField()
     source_object_id = serializers.UUIDField()
     caption = serializers.CharField(required=False, default="", allow_blank=True)
+    sponsor_type = serializers.ChoiceField(choices=['user', 'member', 'group'], required=False)
+    sponsor_id = serializers.UUIDField(required=False)
 
 
 class LeafPlacementReactionSerializer(serializers.ModelSerializer):

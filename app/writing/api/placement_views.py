@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from writing.models import LeafComment, LeafPlacement, LeafPlacementReaction
 from commons.models import Leaf
+from commons.access import can_act_for_leaf
 
 from .serializers import (
     LeafCommentSerializer,
@@ -55,7 +56,9 @@ class LeafPlacementCreateView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        leaf = get_object_or_404(Leaf, pk=data["leaf_id"], author=request.user)
+        leaf = get_object_or_404(Leaf, pk=data["leaf_id"], deleted_at__isnull=True)
+        if not can_act_for_leaf(request.user, leaf):
+            raise PermissionDenied("You cannot place this Leaf.")
 
         created = []
         for target_dict in data["targets"]:
