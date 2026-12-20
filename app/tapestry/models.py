@@ -34,6 +34,7 @@ class Location(BaseModel):
 class Place(BaseModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
+    hours = models.TextField(blank=True, default='', help_text="Opening hours in the shop owner's own words.")
     location = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="places")
 
     class Meta(BaseModel.Meta):
