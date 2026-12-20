@@ -837,11 +837,13 @@ class LeafPlacementSerializer(serializers.ModelSerializer):
             "id", "leaf", "placed_by",
             "target_content_type", "target_object_id",
             "status", "rescinded_at", "visibility",
+            "scheduled_for", "appeared_at",
             "comment_count", "reaction_counts", "viewer_reactions",
             "created_at", "updated_at",
         ]
         read_only_fields = [
             "id", "leaf", "placed_by", "rescinded_at",
+            "scheduled_for", "appeared_at",
             "created_at", "updated_at",
         ]
 
@@ -865,6 +867,7 @@ class LeafPlacementSerializer(serializers.ModelSerializer):
 class LeafPlacementCreateSerializer(serializers.Serializer):
     """Multi-target placement creation."""
     leaf_id = serializers.UUIDField()
+    scheduled_for = serializers.DateTimeField(required=False, allow_null=True)
     targets = serializers.ListField(
         child=serializers.DictField(),
         min_length=1,

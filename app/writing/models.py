@@ -1196,19 +1196,31 @@ class LeafPlacement(BaseModel):
 
     status = models.CharField(
         max_length=16,
-        choices=[("active", "Active"), ("rescinded", "Rescinded")],
+        choices=[("active", "Active"), ("rescinded", "Rescinded"), ("scheduled", "Scheduled")],
         default="active",
         db_index=True,
     )
     rescinded_at = models.DateTimeField(null=True, blank=True)
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+    appeared_at = models.DateTimeField(null=True, blank=True)
 
     visibility = models.CharField(max_length=16, default="members")
 
     class Meta(BaseModel.Meta):
-        ordering = ["-created_at"]
+        ordering = ["-appeared_at", "-created_at"]
         indexes = [
             models.Index(fields=["target_content_type", "target_object_id", "status"]),
+            models.Index(fields=["status", "scheduled_for"], name="writing_leaf_due_idx"),
         ]
+        constraints = [models.CheckConstraint(
+            condition=~models.Q(status='scheduled') | models.Q(scheduled_for__isnull=False),
+            name='leaf_scheduled_requires_time',
+        )]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.status == 'active' and self.appeared_at is None:
+            self.appeared_at = timezone.now()
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return f"LeafPlacement<{self.id}> [{self.status}]"

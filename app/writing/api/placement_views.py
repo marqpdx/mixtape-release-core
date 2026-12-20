@@ -1,6 +1,7 @@
 # writing/api/placement_views.py
 
 from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, permissions, status
@@ -51,6 +52,7 @@ class LeafPlacementCreateView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request):
         serializer = LeafPlacementCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -61,20 +63,34 @@ class LeafPlacementCreateView(APIView):
             raise PermissionDenied("You cannot place this Leaf.")
 
         created = []
+        scheduled_for = data.get('scheduled_for')
         for target_dict in data["targets"]:
             ct, obj_id = _resolve_target(target_dict)
-            placement, _ = LeafPlacement.objects.get_or_create(
+            if scheduled_for is not None:
+                placement = LeafPlacement.objects.create(
+                    leaf=leaf, placed_by=request.user, target_content_type=ct,
+                    target_object_id=obj_id, scheduled_for=scheduled_for, status='scheduled',
+                )
+                created.append(placement)
+                continue
+            placement, was_created = LeafPlacement.objects.get_or_create(
                 leaf=leaf,
                 placed_by=request.user,
                 target_content_type=ct,
                 target_object_id=obj_id,
+                scheduled_for=None,
                 defaults={"status": "active"},
             )
             # If it was previously rescinded, reactivate it
             if placement.status == "rescinded":
                 placement.status = "active"
                 placement.rescinded_at = None
-                placement.save(update_fields=["status", "rescinded_at", "updated_at"])
+                placement.appeared_at = timezone.now()
+                placement.save(update_fields=["status", "rescinded_at", "appeared_at", "updated_at"])
+                was_created = True
+            if was_created:
+                from writing.producers import on_leaf_appeared
+                transaction.on_commit(lambda placement=placement: on_leaf_appeared(placement))
             created.append(placement)
 
         return Response(

@@ -18,18 +18,21 @@ from activity.producers import (
 )
 
 
-def on_leaf_published(*, leaf, author):
-    """Notify followers when a new Leaf is published to Storyline."""
-    from fundamentals.services.follow_service import get_following_ids
+def on_leaf_appeared(placement):
+    """Notify followers of the target when a placement becomes active."""
+    from django.contrib.auth import get_user_model
+    if placement.status != 'active' or placement.appeared_at is None:
+        return
+    leaf, author = placement.leaf, placement.placed_by
 
     # Get users who follow this author — they should see the notification
     from fundamentals.models import Follow
     follower_ids = list(
         Follow.objects.filter(
-            following=author,
+            following_id=placement.target_object_id,
             deleted_at__isnull=True,
         ).values_list("follower_id", flat=True)
-    )
+    ) if placement.target_content_type.model_class() == get_user_model() else []
 
     if not follower_ids:
         return
@@ -37,7 +40,7 @@ def on_leaf_published(*, leaf, author):
     at = _ensure_activity_type(
         code="storyline.leaf.published",
         label="New Storyline Post",
-        default_channel="in_app",
+        default_channel="activity",
         default_priority="normal",
         suppressible=True,
     )
@@ -48,9 +51,16 @@ def on_leaf_published(*, leaf, author):
         object_content_type=_ct(leaf),
         object_id=_id(leaf),
         activity_type=at,
-        audience_type="users",
-        audience_ids=[str(uid) for uid in follower_ids],
-        context={"leaf_kind": leaf.kind, "is_reference": leaf.is_reference},
+        verb="appeared",
+        activity_code=at.code,
+        channel="activity",
+        priority=at.default_priority,
+        audience={"type": "users", "ids": [str(uid) for uid in follower_ids]},
+        metadata={"leaf_kind": leaf.kind, "is_reference": leaf.is_reference,
+                  "placement_id": str(placement.pk)},
+        dedupe_key=f"leaf-appeared:{placement.pk}",
+        aggregate_key=f"leaf-appeared:{placement.pk}",
+        occurs_at=placement.appeared_at,
     )
 
 

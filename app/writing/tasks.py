@@ -17,6 +17,25 @@ logger = logging.getLogger(__name__)
 
 
 @shared_task(queue="polling")
+def publish_scheduled_leaf_placements():
+    from writing.models import LeafPlacement
+    from writing.producers import on_leaf_appeared
+
+    now = timezone.now()
+    with transaction.atomic():
+        due = list(LeafPlacement.objects.select_for_update(skip_locked=True).filter(
+            status='scheduled', scheduled_for__lte=now, deleted_at__isnull=True,
+            leaf__deleted_at__isnull=True,
+        ).order_by('scheduled_for', 'pk')[:100])
+        for placement in due:
+            placement.status = 'active'
+            placement.appeared_at = now
+            placement.save(update_fields=['status', 'appeared_at', 'updated_at'])
+            transaction.on_commit(lambda placement=placement: on_leaf_appeared(placement))
+    return {'published': len(due)}
+
+
+@shared_task(queue="polling")
 def publish_scheduled_pieces():
     """
     Beat task: flip WritingPieces from status='scheduled' to 'published'

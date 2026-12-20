@@ -47,7 +47,7 @@ class GroupStorylineFeedView(APIView):
                 "placed_by__profile",
             )
             .prefetch_related("reactions")
-            .order_by("-created_at")
+            .order_by("-appeared_at", "-created_at")
         )
 
         serializer = LeafPlacementSerializer(
@@ -94,7 +94,7 @@ class PersonalStorylineFeedView(APIView):
                 "placed_by__profile",
             )
             .prefetch_related("reactions")
-            .order_by("-created_at")
+            .order_by("-appeared_at", "-created_at")
         )
 
         serializer = LeafPlacementSerializer(
