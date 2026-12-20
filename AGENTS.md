@@ -148,6 +148,8 @@ Session: <session id or link, if your runtime has one>   # omit in mixtape-relea
 
 Claude Code sessions keep the `Co-Authored-By` line their harness adds and add `Agent: <name>`. **`mixtape-release-core` and `mixtape-release-frontend` are public on GitHub: no `Session:` or `Claude-Session:` trailer in them (CTO, 2026-11-15).** The agent and model lines still say who made the commit; the session link adds nothing a reader needs. Existing trailers are not rewritten unless a history scrub runs anyway.
 
+**Project units add a `Project:` trailer (CTO, 2026-12-20).** When the commit is for a Project unit, add `Project: <slug>, unit <id>` after the `Agent:` and `Model:` lines (one line per unit), exactly as the unit's handoff gives it, and give the handoff path as the authority. List every such commit, by hash and subject, in your unit report. Work outside a Project carries no `Project:` line. Decision: `puddlejump/decisions/records/2026-12-20-project-commit-trailer.md`.
+
 **An approval covers the whole unit, including its paired steps (CTO, 2026-11-11).** When the CTO approves a change, finish everything that change requires, in the same sitting:
 - the commit itself;
 - any paired commit in another repo (a Contour change in Puddlejump needs core's `contour_bundle.json` regenerated and checked; a core verifier change needs its Switchboard client);
