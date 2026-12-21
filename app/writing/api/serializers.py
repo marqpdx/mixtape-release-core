@@ -739,6 +739,8 @@ class LeafCommentSerializer(serializers.ModelSerializer):
 
 
 class LeafSerializer(serializers.ModelSerializer):
+    offering = serializers.SerializerMethodField()
+    card_type = serializers.SerializerMethodField()
     appearance_id = serializers.SerializerMethodField()
     appeared_at = serializers.SerializerMethodField()
     author = LeafAuthorSerializer(read_only=True)
@@ -759,6 +761,7 @@ class LeafSerializer(serializers.ModelSerializer):
             "is_reference", "visibility", "published_at",
             "created_at", "updated_at", "comment_count", "sponsor_content_type", "sponsor_object_id",
             "appearance_id", "appeared_at",
+            "offering", "card_type",
         ]
         read_only_fields = [
             "id", "author", "origin_seed", "promoted_to",
@@ -769,6 +772,17 @@ class LeafSerializer(serializers.ModelSerializer):
     def get_appearance_id(self, obj):
         appearance = getattr(obj, '_feed_appearance', None)
         return str(appearance[0]) if appearance else None
+
+    def get_offering(self, obj):
+        from commons.read import offering_for_leaf
+        if not hasattr(self, '_offering_cache'):
+            self._offering_cache = {}
+        if obj.pk not in self._offering_cache:
+            self._offering_cache[obj.pk] = offering_for_leaf(obj)
+        return self._offering_cache[obj.pk]
+
+    def get_card_type(self, obj):
+        return 'product' if self.get_offering(obj) is not None else 'post'
 
     def get_appeared_at(self, obj):
         appearance = getattr(obj, '_feed_appearance', None)
@@ -836,6 +850,7 @@ class LeafPlacementReactionSerializer(serializers.ModelSerializer):
 
 
 class LeafPlacementSerializer(serializers.ModelSerializer):
+    group_strip = serializers.SerializerMethodField()
     leaf = LeafSerializer(read_only=True)
     placed_by = LeafAuthorSerializer(read_only=True)
     comment_count = serializers.SerializerMethodField()
@@ -849,6 +864,7 @@ class LeafPlacementSerializer(serializers.ModelSerializer):
             "target_content_type", "target_object_id",
             "status", "rescinded_at", "visibility",
             "scheduled_for", "appeared_at",
+            "group_strip",
             "comment_count", "reaction_counts", "viewer_reactions",
             "created_at", "updated_at",
         ]
@@ -860,6 +876,10 @@ class LeafPlacementSerializer(serializers.ModelSerializer):
 
     def get_comment_count(self, obj):
         return obj.comments.filter(is_approved=True, parent__isnull=True).count()
+
+    def get_group_strip(self, obj):
+        from commons.presentation import group_strip
+        return group_strip(obj.target)
 
     def get_reaction_counts(self, obj):
         from django.db.models import Count

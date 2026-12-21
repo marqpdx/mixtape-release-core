@@ -110,3 +110,17 @@ class FollowFeedTests(TestCase):
         same, _ = follow_target(follower=self.reader, target=self.group)
         self.assertEqual(same.pk, follow.pk)
         self.assertIsNone(same.deleted_at)
+
+    @override_settings(COMMONS_DEFAULT_AREA='portland', COMMONS_AREAS={
+        'portland': {'timezone': 'America/Los_Angeles'},
+    })
+    def test_cap_uses_the_local_day_across_utc_midnight(self):
+        from writing.follow_feed import appearances_for_follow
+        self.day = datetime(2026, 12, 1, 23, 55, tzinfo=dt_timezone.utc)
+        follow = self.follow(self.group, daily_cap=1)
+        placements = self.posts(self.group, 2)
+        LeafPlacement.objects.filter(pk=placements[1].pk).update(
+            appeared_at=self.day + timedelta(minutes=10),
+        )
+        # Both posts are on Dec 1 in Portland, though their UTC dates differ.
+        self.assertEqual(len(appearances_for_follow(follow, now=self.day + timedelta(hours=1))), 1)
