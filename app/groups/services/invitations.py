@@ -10,6 +10,7 @@ Activity notifications will be added in a future phase.
 import re
 
 from django.conf import settings
+from accounts.signals import email_verified
 from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.contenttypes.models import ContentType
@@ -302,6 +303,7 @@ class InvitationService:
             user.save()
 
             # Initialize member: UserProfile, Crossroads membership, Personal Initiative + InitiativeLog
+            email_verified.send(sender=User, user=user)
             MemberStartupService.run(user=user)
 
         else:

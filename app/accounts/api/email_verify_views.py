@@ -14,6 +14,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from accounts.signals import email_verified
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,7 @@ class EmailVerifyView(APIView):
 
         user.email_verified = True
         user.save(update_fields=["email_verified"])
+        email_verified.send(sender=User, user=user)
         logger.info("Email verified for user %s", user.pk)
 
         return Response({"detail": "Email verified successfully."}, status=status.HTTP_200_OK)
