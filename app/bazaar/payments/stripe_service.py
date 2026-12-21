@@ -241,7 +241,7 @@ class StripeService:
             logger.info(f"Cancelled PaymentIntent {payment_intent_id}")
             return True
         except stripe.StripeError as e:
-            logger.error(f"Stripe error cancelling PaymentIntent: {e}")
+            logger.error('Stripe error cancelling PaymentIntent (%s)', type(e).__name__)
             return False
 
     # -------------------------------------------------------------------------
