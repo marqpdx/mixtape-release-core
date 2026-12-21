@@ -65,7 +65,7 @@ def verify_webhook_signature(payload: bytes, sig_header: str, *, connect=False) 
 
     if not webhook_secret:
         raise WebhookError(
-            "Stripe webhook secret not configured. Set STRIPE_WEBHOOK_SECRET in settings.",
+            f"Stripe webhook secret not configured. Set {secret_name} in settings.",
             status_code=500,
         )
 
@@ -133,6 +133,8 @@ def route_event(event):
     handler = handlers.get(event["type"])
     try:
         with transaction.atomic():
+            if handler and not record.account:
+                raise StripeServiceError('The event has no connected account.', code='missing_account')
             if event["type"].startswith(("payment_intent.", "charge.")) and handler:
                 intent_id = data.get("id") if event["type"].startswith("payment_intent.") else data.get("payment_intent")
                 order = BazaarOrder.objects.select_for_update().filter(
@@ -141,14 +143,17 @@ def route_event(event):
                 if order is None:
                     logger.info("No Bazaar order for Stripe event %s", record.event_id)
                     handler = None
-                elif not record.account or StripeService.payment_profile(order).stripe_account_id != record.account:
+                elif StripeService.payment_profile(order).stripe_account_id != record.account:
                     logger.error("Stripe merchant mismatch: event=%s order=%s account=%s",
                                  record.event_id, order.pk, record.account)
                     raise StripeServiceError("merchant mismatch", code="merchant_mismatch")
             if event["type"] == "account.updated" and record.account and record.account != data.get("id"):
                 raise StripeServiceError("merchant mismatch in account update", code="merchant_mismatch")
             if handler:
-                handler(data)
+                outcome_error = handler(data)
+                if outcome_error:
+                    record.error = outcome_error
+                    logger.error('Stripe event %s completed with error: %s', record.event_id, record.error)
     except StripeServiceError as exc:
         record.error = f"{exc.code}: {exc.message}"
         logger.error("Stripe event %s rejected: %s", record.event_id, record.error)
@@ -255,7 +260,7 @@ def handle_account_updated(account: Dict[str, Any]) -> None:
 
     Updates vendor's payment capability status.
     """
-    StripeService.update_connect_account(account)
+    return StripeService.update_connect_account(account)
 
 
 # -----------------------------------------------------------------------------

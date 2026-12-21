@@ -442,20 +442,23 @@ class StripeService:
             return
         for field in ("charges_enabled", "payouts_enabled", "details_submitted"):
             setattr(profile, field, bool(account.get(field, False)))
+        profile.save(update_fields=['charges_enabled', 'payouts_enabled', 'details_submitted', 'updated_at'])
         if profile.details_submitted and profile.apple_pay_domain_registered_at is None:
             domain = getattr(settings, "BAZAAR_SHOPFRONT_DOMAIN", "")
             if not domain:
-                raise StripeServiceError("Set BAZAAR_SHOPFRONT_DOMAIN before completing onboarding.",
-                                         code="shopfront_domain_not_configured")
+                return 'shopfront_domain_not_configured: Set BAZAAR_SHOPFRONT_DOMAIN before registering the domain.'
             try:
                 cls._get_stripe().PaymentMethodDomain.create(
                     domain_name=domain, stripe_account=profile.stripe_account_id,
                     idempotency_key=f"bazaar-domain-{profile.stripe_account_id}-{domain}",
                 )
-            except stripe.StripeError as exc:
-                raise StripeServiceError(str(exc), code="domain_registration_failed") from exc
+            except stripe.StripeError:
+                return 'domain_registration_failed: Payment-method domain registration failed.'
+            except StripeServiceError as exc:
+                return f'{exc.code}: Payment-method domain registration could not be completed.'
             profile.apple_pay_domain_registered_at = timezone.now()
-        profile.save()
+            profile.save(update_fields=['apple_pay_domain_registered_at', 'updated_at'])
+        return None
 
     @classmethod
     def get_connect_account_status(cls, account_id: str) -> Dict[str, Any]:
