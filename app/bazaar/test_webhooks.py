@@ -42,7 +42,7 @@ class WebhookTests(BazaarFixtures):
     def test_payment_failure_records_note_without_confirming(self):
         self.assertEqual(self.deliver(self.event(event_type='payment_intent.payment_failed')).status_code, 200)
         self.order.refresh_from_db()
-        self.assertEqual(self.order.status, 'pending')
+        self.assertEqual(self.order.status, 'cancelled')
         self.assertIn('Card declined', self.order.vendor_note)
 
     @override_settings(STRIPE_CONNECT_WEBHOOK_SECRET='')

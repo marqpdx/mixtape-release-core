@@ -198,7 +198,7 @@ def handle_payment_intent_failed(payment_intent: Dict[str, Any]) -> None:
     last_error = payment_intent.get("last_payment_error", {})
     failure_message = last_error.get("message", "Payment failed")
 
-    logger.warning(f"Payment failed: {payment_intent_id} - {failure_message}")
+    logger.warning('Payment failed: %s', payment_intent_id)
 
     StripeService.handle_payment_failed(
         payment_intent_id=payment_intent_id,

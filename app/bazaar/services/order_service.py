@@ -18,6 +18,7 @@ Key Invariants:
 """
 
 from typing import Any, Optional
+from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
@@ -64,11 +65,16 @@ class OrderService:
         Raises:
             BazaarValidationError: If validation fails
         """
+        offering = BazaarOffering.objects.select_for_update().get(pk=offering.pk, deleted_at__isnull=True)
         # Validate offering is purchasable
         BazaarValidator.validate_offering_is_purchasable(offering)
 
         # Validate buyer is not sponsor (can't buy from yourself)
         BazaarValidator.validate_buyer_not_sponsor(buyer, offering)
+        if offering.quantity_available is not None and offering.available_units == 0:
+            code = 'offering_sold' if offering.quantity_available == 0 else 'offering_on_hold'
+            raise BazaarValidationError('This piece is sold.' if code == 'offering_sold'
+                                        else 'This piece is on hold.', code=code)
 
         # Calculate amount (effective price at purchase time)
         amount = offering.effective_price
@@ -86,9 +92,11 @@ class OrderService:
 
         # Handle any additional kwargs
         for key, value in kwargs.items():
-            if hasattr(order, key):
+            if key not in {'offering', 'buyer', 'amount', 'currency', 'status', 'hold_expires_at',
+                           'stripe_payment_intent_id', 'stripe_charge_id'} and hasattr(order, key):
                 setattr(order, key, value)
 
+        order.hold_expires_at = timezone.now() + timedelta(minutes=15)
         order.save()
         return order
 
@@ -121,9 +129,22 @@ class OrderService:
         Raises:
             BazaarValidationError: If transition is invalid
         """
+        BazaarOrder.objects.select_for_update().get(pk=order.pk)
+        order.refresh_from_db()
+        offering = BazaarOffering.objects.select_for_update().get(pk=order.offering_id)
+        order.offering = offering
+        if order.hold_expires_at is not None and order.hold_expires_at <= timezone.now():
+            raise BazaarValidationError('The reservation has expired.', code='hold_expired')
+        if offering.quantity_available is not None and offering.quantity_available == 0:
+            raise BazaarValidationError('This piece is sold.', code='offering_sold')
         BazaarValidator.validate_order_state_transition(
             order.status, OrderStatus.CONFIRMED
         )
+
+        if offering.quantity_available is not None:
+            offering.quantity_available -= 1
+            offering.save(update_fields=['quantity_available', 'updated_at'])
+        order.hold_expires_at = None
 
         # Capture offering snapshot (immutable record of terms)
         order.capture_offering_snapshot()
@@ -139,6 +160,7 @@ class OrderService:
             "offering_snapshot",
             "stripe_payment_intent_id",
             "stripe_charge_id",
+            "hold_expires_at",
             "updated_at",
         ])
 
@@ -254,7 +276,8 @@ class OrderService:
             order.vendor_note = cancel_note
 
         order.status = OrderStatus.CANCELLED
-        order.save(update_fields=["status", "vendor_note", "updated_at"])
+        order.hold_expires_at = None
+        order.save(update_fields=["status", "vendor_note", "hold_expires_at", "updated_at"])
 
         # TODO: Trigger refund if payment was captured
         # This will be handled by the Stripe integration layer

@@ -272,7 +272,7 @@ class StripeService:
         """
         # Find order by PaymentIntent ID
         try:
-            order = BazaarOrder.objects.get(
+            order = BazaarOrder.objects.select_for_update().get(
                 stripe_payment_intent_id=payment_intent_id,
                 deleted_at__isnull=True,
             )
@@ -288,11 +288,12 @@ class StripeService:
             return order
 
         # Confirm the order
-        order = OrderService.confirm_order(
-            order,
-            stripe_payment_intent_id=payment_intent_id,
-            stripe_charge_id=charge_id or "",
-        )
+        try:
+            order = OrderService.confirm_order(
+                order, stripe_payment_intent_id=payment_intent_id, stripe_charge_id=charge_id or '',
+            )
+        except BazaarValidationError as exc:
+            raise StripeServiceError(exc.message, code=exc.code) from exc
 
         # Handle post-confirmation fulfillment
         order = FulfillmentService.handle_order_confirmed(order)
@@ -317,7 +318,7 @@ class StripeService:
             Order (may be updated)
         """
         try:
-            order = BazaarOrder.objects.get(
+            order = BazaarOrder.objects.select_for_update().get(
                 stripe_payment_intent_id=payment_intent_id,
                 deleted_at__isnull=True,
             )
@@ -328,12 +329,13 @@ class StripeService:
             )
 
         # Log the failure
-        logger.warning(f"Payment failed for order {order.id}: {failure_message}")
+        if order.status != OrderStatus.PENDING:
+            return order
+        logger.warning('Payment failed for order %s', order.id)
 
         # Add note about failure (don't cancel - allow retry)
         OrderService.add_vendor_note(order, f"Payment failed: {failure_message}")
-
-        return order
+        return OrderService.cancel_order(order, reason='Payment failed')
 
     # -------------------------------------------------------------------------
     # Refund Operations (v1)

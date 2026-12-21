@@ -70,6 +70,7 @@ class BazaarOrder(BaseModel):
         choices=OrderStatus.choices,
         default=OrderStatus.PENDING,
     )
+    hold_expires_at = models.DateTimeField(null=True, blank=True)
 
     # -------------------------------------------------------------------------
     # Notes

@@ -167,6 +167,7 @@ class OfferingListSerializer(serializers.ModelSerializer):
     """Serializer for offering list view."""
     sponsor = SponsorSerializer(source="*", read_only=True)
     effective_price = serializers.IntegerField(read_only=True)
+    availability = serializers.CharField(read_only=True)
 
     class Meta:
         model = BazaarOffering
@@ -182,6 +183,7 @@ class OfferingListSerializer(serializers.ModelSerializer):
             "currency",
             "is_free",
             "effective_price",
+            "quantity_available", "availability",
             "sponsor",
             "published_at",
             "created_at",
@@ -193,6 +195,7 @@ class OfferingDetailSerializer(serializers.ModelSerializer):
     """Serializer for offering detail view."""
     sponsor = SponsorSerializer(source="*", read_only=True)
     effective_price = serializers.IntegerField(read_only=True)
+    availability = serializers.CharField(read_only=True)
     asset_type = serializers.SerializerMethodField()
     asset_id = serializers.UUIDField(source="asset_object_id", read_only=True)
 
@@ -211,6 +214,7 @@ class OfferingDetailSerializer(serializers.ModelSerializer):
             "currency",
             "is_free",
             "effective_price",
+            "quantity_available", "availability",
             "fulfillment_type",
             "fulfillment_config",
             "price_config",
@@ -245,6 +249,7 @@ class OfferingCreateSerializer(serializers.ModelSerializer):
             "shape",
             "visibility",
             "price_amount",
+            "quantity_available",
             "currency",
             "is_free",
             "fulfillment_type",
@@ -321,6 +326,7 @@ class OfferingUpdateSerializer(serializers.ModelSerializer):
             "body",
             "visibility",
             "price_amount",
+            "quantity_available",
             "currency",
             "is_free",
             "fulfillment_config",

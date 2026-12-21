@@ -13,6 +13,7 @@ Bazaar owns the Offering. Other subsystems own the underlying assets.
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
+from django.utils import timezone
 
 from fundamentals.models import BaseContent
 from bazaar.constants import (
@@ -83,6 +84,8 @@ class BazaarOffering(BaseContent):
         default=0,
         help_text="List price in minor units (smallest currency unit, e.g., cents).",
     )
+    quantity_available = models.PositiveIntegerField(null=True, blank=True, default=None,
+        help_text='Unsold units before temporary holds; null means unlimited.')
     currency = models.CharField(
         max_length=3,
         default="USD",
@@ -129,6 +132,28 @@ class BazaarOffering(BaseContent):
 
     def __str__(self):
         return self.title or f"Offering {self.pk}"
+
+    def save(self, *args, **kwargs):
+        if (self._state.adding and self.quantity_available is None and self.asset_content_type_id
+                and self.asset_content_type.app_label == 'commons' and self.asset_content_type.model == 'leaf'):
+            self.quantity_available = 1
+        return super().save(*args, **kwargs)
+
+    @property
+    def available_units(self):
+        if self.quantity_available is None:
+            return None
+        held = self.orders.filter(status='pending', hold_expires_at__gt=timezone.now(),
+                                  deleted_at__isnull=True).count()
+        return max(0, self.quantity_available - held)
+
+    @property
+    def availability(self):
+        if self.quantity_available is None:
+            return 'unlimited'
+        if self.quantity_available == 0:
+            return 'sold'
+        return 'available' if self.available_units else 'on_hold'
 
     @property
     def effective_price(self) -> int:
