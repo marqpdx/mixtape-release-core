@@ -23,6 +23,7 @@ Routes:
 
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from bazaar.api.checkout import GuestCheckoutView, GuestOrderReadView
 
 from bazaar.api.views import (
     OfferingViewSet,
@@ -42,6 +43,8 @@ router.register(r"orders", OrderViewSet, basename="order")
 
 
 urlpatterns = [
+    path('checkout', GuestCheckoutView.as_view(), name='guest-checkout'),
+    path('checkout/<uuid:order_id>', GuestOrderReadView.as_view(), name='guest-order-read'),
     # ViewSet routes
     path("", include(router.urls)),
 

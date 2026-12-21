@@ -45,10 +45,17 @@ class BazaarOrder(BaseModel):
 
     buyer = models.ForeignKey(
         settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="bazaar_orders",
         help_text="The user making the purchase.",
     )
+    buyer_name = models.CharField(max_length=255, default='')
+    buyer_email = models.EmailField(blank=True, default='')
+    buyer_email_hash = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    guest_access_token_hash = models.CharField(max_length=64, blank=True, default='')
+    guest_email_token_hashes = models.JSONField(default=list, blank=True)
 
     # -------------------------------------------------------------------------
     # Money snapshot at time of purchase
@@ -113,6 +120,10 @@ class BazaarOrder(BaseModel):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(buyer__isnull=False) | ~models.Q(buyer_email=''),
+                                   name='bazaar_order_buyer_or_email'),
+        ]
         indexes = [
             models.Index(fields=["buyer", "-created_at"]),
             models.Index(fields=["status", "-created_at"]),
@@ -121,6 +132,11 @@ class BazaarOrder(BaseModel):
 
     def __str__(self):
         return f"Order {self.pk} - {self.status}"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not self.buyer_name and self.buyer_id:
+            self.buyer_name = self.buyer.get_full_name() or self.buyer.get_username()
+        super().save(*args, **kwargs)
 
     def delete(self, using=None, keep_parents=False):
         """Orders must not be deleted; use status transitions instead."""

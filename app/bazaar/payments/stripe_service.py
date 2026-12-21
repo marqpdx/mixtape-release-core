@@ -125,10 +125,13 @@ class StripeService:
                 "metadata": {
                     "order_id": str(order.id),
                     "offering_id": str(order.offering_id),
-                    "buyer_id": str(order.buyer_id),
                 },
                 "description": f"Order {order.id} - {order.offering.title}",
             }
+            if order.buyer_id:
+                params['metadata']['buyer_id'] = str(order.buyer_id)
+            else:
+                params['metadata']['buyer_email_hash'] = order.buyer_email_hash
 
             params["stripe_account"] = profile.stripe_account_id
             params["automatic_payment_methods"] = {"enabled": True}
@@ -155,9 +158,9 @@ class StripeService:
             }
 
         except stripe.StripeError as e:
-            logger.error(f"Stripe error creating PaymentIntent: {e}")
+            logger.error('Stripe error creating PaymentIntent (%s)', type(e).__name__)
             raise StripeServiceError(
-                f"Failed to create payment: {e.user_message or str(e)}",
+                'Failed to create payment.',
                 code="payment_intent_failed",
                 stripe_error=e,
             )
