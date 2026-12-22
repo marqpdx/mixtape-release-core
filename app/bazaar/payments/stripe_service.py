@@ -285,6 +285,12 @@ class StripeService:
                 code="order_not_found",
             )
 
+        if order.status == OrderStatus.CANCELLED or (
+            order.status == OrderStatus.PENDING and order.hold_expires_at is not None
+            and order.hold_expires_at <= timezone.now()
+        ):
+            return cls._refund_unavailable_payment(order, charge_id)
+
         # Check if already processed
         if order.status != OrderStatus.PENDING:
             logger.info(f"Order {order.id} already processed (status: {order.status})")
@@ -296,6 +302,8 @@ class StripeService:
                 order, stripe_payment_intent_id=payment_intent_id, stripe_charge_id=charge_id or '',
             )
         except BazaarValidationError as exc:
+            if exc.code in ('hold_expired', 'offering_sold'):
+                return cls._refund_unavailable_payment(order, charge_id)
             raise StripeServiceError(exc.message, code=exc.code) from exc
 
         # Handle post-confirmation fulfillment
@@ -303,6 +311,20 @@ class StripeService:
 
         logger.info(f"Order {order.id} confirmed via PaymentIntent {payment_intent_id}")
 
+        return order
+
+    @classmethod
+    def _refund_unavailable_payment(cls, order, charge_id):
+        if order.refunded_amount >= order.amount:
+            return order
+        order.stripe_charge_id = charge_id or order.stripe_charge_id
+        order.save(update_fields=['stripe_charge_id', 'updated_at'])
+        try:
+            cls.create_refund(order, put_back_on_sale=False)
+        except StripeServiceError:
+            # This must roll back the event so Stripe can retry a failed refund.
+            raise RuntimeError('Late payment refund needs retry.') from None
+        order.refresh_from_db()
         return order
 
     @classmethod
@@ -350,6 +372,7 @@ class StripeService:
         order: BazaarOrder,
         amount: Optional[int] = None,
         reason: str = "",
+        put_back_on_sale: bool = True,
     ) -> Dict[str, Any]:
         """
         Create a refund for an order.
@@ -365,45 +388,8 @@ class StripeService:
         Raises:
             StripeServiceError: If refund fails
         """
-        if not order.stripe_payment_intent_id:
-            raise StripeServiceError(
-                "Order has no PaymentIntent - cannot refund",
-                code="no_payment_intent",
-            )
-
-        stripe_client = cls._get_stripe()
-
-        try:
-            params = {
-                "payment_intent": order.stripe_payment_intent_id,
-                "reason": "requested_by_customer",
-                "metadata": {
-                    "order_id": str(order.id),
-                    "refund_reason": reason,
-                },
-            }
-
-            if amount is not None:
-                params["amount"] = amount
-
-            params["stripe_account"] = cls.payment_profile(order).stripe_account_id
-            refund = stripe_client.Refund.create(**params)
-
-            logger.info(f"Created refund {refund.id} for order {order.id}")
-
-            return {
-                "refund_id": refund.id,
-                "amount": refund.amount,
-                "status": refund.status,
-            }
-
-        except stripe.StripeError as e:
-            logger.error(f"Stripe error creating refund: {e}")
-            raise StripeServiceError(
-                f"Failed to create refund: {e.user_message or str(e)}",
-                code="refund_failed",
-                stripe_error=e,
-            )
+        from bazaar.services.refund_service import RefundService
+        return RefundService.create(order, amount, reason, put_back_on_sale=put_back_on_sale)
 
     # -------------------------------------------------------------------------
     # Stripe Connect (Vendor Onboarding)

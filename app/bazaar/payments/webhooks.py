@@ -212,46 +212,9 @@ def handle_charge_refunded(charge: Dict[str, Any]) -> None:
 
     Updates order status if fully refunded.
     """
-    charge_id = charge.get("id")
-    payment_intent_id = charge.get("payment_intent")
-    amount_refunded = charge.get("amount_refunded", 0)
-    amount_captured = charge.get("amount_captured", 0)
-    fully_refunded = charge.get("refunded", False)
-
-    logger.info(
-        f"Charge refunded: {charge_id}, "
-        f"amount_refunded={amount_refunded}, "
-        f"fully_refunded={fully_refunded}"
-    )
-
-    # Find and update the order
-    if payment_intent_id:
-        from bazaar.models import BazaarOrder
-        from bazaar.services import OrderService
-
-        try:
-            order = BazaarOrder.objects.get(
-                stripe_payment_intent_id=payment_intent_id,
-                deleted_at__isnull=True,
-            )
-
-            if fully_refunded:
-                # Add note about full refund
-                OrderService.add_vendor_note(
-                    order,
-                    f"Full refund processed: {amount_refunded / 100:.2f} {order.currency}",
-                )
-                # Optionally cancel the order
-                # OrderService.cancel_order(order, reason="Full refund processed")
-            else:
-                # Partial refund - just add note
-                OrderService.add_vendor_note(
-                    order,
-                    f"Partial refund processed: {amount_refunded / 100:.2f} {order.currency}",
-                )
-
-        except BazaarOrder.DoesNotExist:
-            logger.warning(f"Order not found for PaymentIntent {payment_intent_id}")
+    from bazaar.services.refund_service import RefundService
+    RefundService.handle_charge(charge)
+    logger.info('Charge refund recorded: %s', charge.get('id'))
 
 
 def handle_account_updated(account: Dict[str, Any]) -> None:

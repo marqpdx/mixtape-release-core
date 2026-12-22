@@ -78,6 +78,8 @@ class BazaarOrder(BaseModel):
         default=OrderStatus.PENDING,
     )
     hold_expires_at = models.DateTimeField(null=True, blank=True)
+    refunded_amount = models.PositiveIntegerField(default=0)
+    stock_restocked = models.BooleanField(default=False)
 
     # -------------------------------------------------------------------------
     # Notes

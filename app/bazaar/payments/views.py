@@ -262,6 +262,7 @@ class RefundView(APIView):
                 order=order,
                 amount=amount,
                 reason=reason,
+                put_back_on_sale=request.data.get('put_back_on_sale', True),
             )
             return Response(result)
 

@@ -260,9 +260,20 @@ class OrderService:
         Raises:
             BazaarValidationError: If order cannot be cancelled
         """
+        BazaarOrder.objects.select_for_update().get(pk=order.pk)
+        order.refresh_from_db()
+        if order.status == OrderStatus.CANCELLED:
+            return order
         BazaarValidator.validate_order_state_transition(
             order.status, OrderStatus.CANCELLED
         )
+
+        if order.amount and order.stripe_payment_intent_id and (order.stripe_charge_id or order.status != OrderStatus.PENDING):
+            from bazaar.payments.stripe_service import StripeService
+            StripeService.create_refund(order)
+            order.refresh_from_db()
+            # A pending refund leaves the order paid until its completion event.
+            return order
 
         # Store cancellation info in vendor_note
         cancel_note = f"Cancelled: {reason}" if reason else "Cancelled"
@@ -278,9 +289,6 @@ class OrderService:
         order.status = OrderStatus.CANCELLED
         order.hold_expires_at = None
         order.save(update_fields=["status", "vendor_note", "hold_expires_at", "updated_at"])
-
-        # TODO: Trigger refund if payment was captured
-        # This will be handled by the Stripe integration layer
 
         return order
 
