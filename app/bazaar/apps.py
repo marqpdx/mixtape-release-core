@@ -7,3 +7,8 @@ class BazaarConfig(AppConfig):
 
     def ready(self):
         from bazaar import signals  # noqa: F401
+        from django.apps import apps
+        if apps.is_installed('commons'):
+            from commons.read import register_offering_reader
+            from bazaar.read import offering_for_asset
+            register_offering_reader(offering_for_asset)

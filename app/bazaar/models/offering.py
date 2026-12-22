@@ -64,7 +64,7 @@ class BazaarOffering(BaseContent):
 
     # -------------------------------------------------------------------------
     # Optional asset reference (Event, Course, Product, etc.)
-    # Supports multi-offering-per-asset: many Offerings can point to same asset
+    # One live Offering per asset; archived or deleted offers retain history.
     # -------------------------------------------------------------------------
     asset_content_type = models.ForeignKey(
         ContentType,
@@ -128,6 +128,12 @@ class BazaarOffering(BaseContent):
     class Meta(BaseContent.Meta):
         verbose_name = "Bazaar Offering"
         verbose_name_plural = "Bazaar Offerings"
+        constraints = [
+            *BaseContent.Meta.constraints,
+            models.UniqueConstraint(fields=['asset_content_type', 'asset_object_id'],
+                condition=models.Q(deleted_at__isnull=True) & ~models.Q(status='archived'),
+                name='bazaar_one_live_offering_per_asset'),
+        ]
         indexes = [
             *getattr(BaseContent.Meta, "indexes", []),
             models.Index(fields=["status", "shape"]),
