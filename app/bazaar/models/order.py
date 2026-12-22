@@ -80,6 +80,10 @@ class BazaarOrder(BaseModel):
     hold_expires_at = models.DateTimeField(null=True, blank=True)
     refunded_amount = models.PositiveIntegerField(default=0)
     stock_restocked = models.BooleanField(default=False)
+    fulfilment_method = models.CharField(max_length=20, choices=[('pickup', 'Pickup')], default='pickup')
+    shipping_address = models.JSONField(default=dict, blank=True)
+    buyer_confirmation_sent_at = models.DateTimeField(null=True, blank=True)
+    owner_sale_notice_sent_at = models.DateTimeField(null=True, blank=True)
 
     # -------------------------------------------------------------------------
     # Notes

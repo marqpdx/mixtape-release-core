@@ -45,7 +45,7 @@ class GuestCheckoutTests(BazaarFixtures):
         params = self.sdk.PaymentIntent.create.call_args.kwargs
         self.assertEqual(params['metadata']['buyer_email_hash'], expected)
         self.assertNotIn('buyer_id', params['metadata'])
-        self.assertNotIn('guest@example.test', str(params).lower())
+        self.assertNotIn('guest@example.test', str({key: value for key, value in params.items() if key != 'receipt_email'}).lower())
         self.assertNotIn('guest@example.test', '\n'.join(logs.output).lower())
         path = f'/api/bazaar/checkout/{order.pk}?t={token}'
         read = self.client.get(path)

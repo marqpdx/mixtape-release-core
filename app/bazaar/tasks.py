@@ -13,6 +13,13 @@ from bazaar.services import OrderService
 logger = logging.getLogger(__name__)
 
 
+@shared_task(bind=True, queue='polling', max_retries=5)
+def retry_order_emails(self, order_id):
+    from bazaar.emails import send_order_emails
+    if not send_order_emails(order_id):
+        raise self.retry(countdown=60)
+
+
 @shared_task(queue='polling')
 def release_expired_holds():
     now = timezone.now()

@@ -24,6 +24,10 @@ from bazaar.constants import (
 )
 
 
+def pickup_options():
+    return ['pickup']
+
+
 class BazaarOffering(BaseContent):
     """
     A contract to exchange value, optionally referencing an external asset.
@@ -119,6 +123,7 @@ class BazaarOffering(BaseContent):
         blank=True,
         help_text="Shape-specific fulfillment settings (v1+).",
     )
+    fulfilment_options = models.JSONField(default=pickup_options, blank=True)
 
     class Meta(BaseContent.Meta):
         verbose_name = "Bazaar Offering"

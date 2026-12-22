@@ -132,6 +132,9 @@ class StripeService:
                 params['metadata']['buyer_id'] = str(order.buyer_id)
             else:
                 params['metadata']['buyer_email_hash'] = order.buyer_email_hash
+            receipt_address = order.buyer.email if order.buyer_id else order.buyer_email
+            if profile.send_stripe_receipts and receipt_address:
+                params['receipt_email'] = receipt_address
 
             params["stripe_account"] = profile.stripe_account_id
             params["automatic_payment_methods"] = {"enabled": True}
@@ -186,6 +189,8 @@ class StripeService:
         with transaction.atomic():
             OrderService.confirm_order(order)
             FulfillmentService.handle_order_confirmed(order)
+            from bazaar.emails import deliver_order_emails
+            transaction.on_commit(lambda: deliver_order_emails(order.pk))
 
         return {
             "payment_intent_id": None,
@@ -308,6 +313,8 @@ class StripeService:
 
         # Handle post-confirmation fulfillment
         order = FulfillmentService.handle_order_confirmed(order)
+        from bazaar.emails import deliver_order_emails
+        transaction.on_commit(lambda: deliver_order_emails(order.pk))
 
         logger.info(f"Order {order.id} confirmed via PaymentIntent {payment_intent_id}")
 
