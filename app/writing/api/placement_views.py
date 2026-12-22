@@ -4,7 +4,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import generics, permissions, status
+from rest_framework import generics, permissions, serializers, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -107,9 +107,26 @@ class LeafPlacementDetailView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
+    @transaction.atomic
     def patch(self, request, pk):
-        placement = get_object_or_404(LeafPlacement, pk=pk)
+        placement = get_object_or_404(LeafPlacement.objects.select_for_update(), pk=pk, deleted_at__isnull=True)
         user = request.user
+
+        if 'scheduled_for' in request.data:
+            if not can_act_for_leaf(user, placement.leaf):
+                raise PermissionDenied('You cannot reschedule this Leaf.')
+            if 'status' in request.data:
+                raise ValidationError('Reschedule or rescind in separate requests.')
+            if placement.status == 'rescinded':
+                raise ValidationError('A rescinded placement cannot be moved; create a repost.')
+            if placement.status != 'scheduled' or placement.appeared_at is not None:
+                raise ValidationError('This placement has already appeared; create a repost.')
+            when = serializers.DateTimeField().run_validation(request.data['scheduled_for'])
+            if when <= timezone.now():
+                raise ValidationError({'scheduled_for': 'Choose a time in the future.'})
+            placement.scheduled_for = when
+            placement.save(update_fields=['scheduled_for', 'updated_at'])
+            return Response(LeafPlacementSerializer(placement, context={'request': request}).data)
 
         can_rescind = placement.placed_by_id == user.id
         if not can_rescind:
