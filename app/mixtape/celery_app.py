@@ -447,6 +447,10 @@ app.conf.beat_schedule = {
         "task": "bazaar.tasks.release_expired_holds",
         "schedule": 60.0,
     },
+    "clear-old-bazaar-guest-details": {
+        "task": "bazaar.tasks.clear_guest_buyer_details",
+        "schedule": 86400.0,
+    },
     "collect-postgres-snapshot": {
         "task": "ops.tasks.collect_postgres_snapshot",
         "schedule": 60.0,

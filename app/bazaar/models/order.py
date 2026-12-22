@@ -78,6 +78,8 @@ class BazaarOrder(BaseModel):
         default=OrderStatus.PENDING,
     )
     hold_expires_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    buyer_details_cleared_at = models.DateTimeField(null=True, blank=True)
     refunded_amount = models.PositiveIntegerField(default=0)
     stock_restocked = models.BooleanField(default=False)
     fulfilment_method = models.CharField(max_length=20, choices=[('pickup', 'Pickup')], default='pickup')
@@ -127,8 +129,11 @@ class BazaarOrder(BaseModel):
     class Meta:
         ordering = ["-created_at"]
         constraints = [
-            models.CheckConstraint(condition=models.Q(buyer__isnull=False) | ~models.Q(buyer_email=''),
-                                   name='bazaar_order_buyer_or_email'),
+            models.CheckConstraint(
+                condition=models.Q(buyer__isnull=False) | ~models.Q(buyer_email='') | models.Q(
+                    buyer__isnull=True, buyer_email='', buyer_details_cleared_at__isnull=False,
+                    buyer_name='', guest_access_token_hash='', guest_email_token_hashes=[], shipping_address={},
+                ), name='bazaar_order_buyer_or_email'),
         ]
         indexes = [
             models.Index(fields=["buyer", "-created_at"]),

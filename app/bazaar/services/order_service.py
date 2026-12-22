@@ -231,7 +231,8 @@ class OrderService:
         )
 
         order.status = OrderStatus.COMPLETED
-        order.save(update_fields=["status", "updated_at"])
+        order.completed_at = timezone.now()
+        order.save(update_fields=["status", "completed_at", "updated_at"])
 
         return order
 

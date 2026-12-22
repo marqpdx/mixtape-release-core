@@ -13,6 +13,30 @@ from bazaar.services import OrderService
 logger = logging.getLogger(__name__)
 
 
+@shared_task(queue='polling')
+def clear_guest_buyer_details():
+    now = timezone.now()
+    try:
+        cutoff = now.replace(year=now.year - 2)
+    except ValueError:  # February 29 in a leap year.
+        cutoff = now.replace(year=now.year - 2, day=28)
+    eligible = BazaarOrder.objects.filter(
+        buyer__isnull=True, status='completed', completed_at__lt=cutoff,
+        buyer_details_cleared_at__isnull=True, deleted_at__isnull=True,
+    )
+    cleared = 0
+    while True:
+        with transaction.atomic():
+            ids = list(eligible.select_for_update(skip_locked=True).order_by('completed_at', 'pk')
+                       .values_list('pk', flat=True)[:1000])
+            if not ids:
+                return cleared
+            cleared += eligible.filter(pk__in=ids).update(
+                buyer_name='', buyer_email='', guest_access_token_hash='',
+                guest_email_token_hashes=[], shipping_address={}, buyer_details_cleared_at=now,
+            )
+
+
 @shared_task(bind=True, queue='polling', max_retries=5)
 def retry_order_emails(self, order_id):
     from bazaar.emails import send_order_emails
