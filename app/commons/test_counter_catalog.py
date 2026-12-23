@@ -26,6 +26,15 @@ class CounterCatalogTests(LeafGalleryTests):
         self.assertEqual(len(row['images']), 3)
         self.assertIn('placements', row)
         self.assertEqual(len(self.client.get(path + '?state=draft').data['results']), 1)
+        page = self.client.get(path + '?page_size=1')
+        self.assertEqual(len(page.data['results']), 1)
+        self.assertIsNotNone(page.data['next'])
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(path).status_code, 200)
         self.assertEqual(self.client.get(path + '?state=unknown').status_code, 400)
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(path).status_code, 403)
+
+    def test_ambiguous_slug_fails_closed(self):
+        Group.objects.create(sponsor=self.other, title='Other shop', slug='gallery-shop', group_type='community')
+        self.assertEqual(self.client.get('/api/commons/groups/gallery-shop/catalog').status_code, 404)
