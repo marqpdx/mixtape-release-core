@@ -60,8 +60,8 @@ class DemoSeedCommonsTests(TestCase):
         self.assertEqual(leaves.count(), 30)
         self.assertTrue(leaves.filter(state='open').exists())
         self.assertTrue(LeafPlacement.objects.filter(leaf__in=leaves, status='scheduled').exists())
-        self.assertEqual(LeafEntry.objects.filter(leaf__in=leaves, kind='image').count(), 30)
-        self.assertEqual(len(media), 60)
+        self.assertEqual(LeafEntry.objects.filter(leaf__in=leaves, kind='image', deleted_at__isnull=True).count(), 90)
+        self.assertEqual(len(media), 180)
         sizes = set()
         for path in media:
             with Image.open(path) as photo:

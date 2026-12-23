@@ -203,6 +203,7 @@ class Command(BaseCommand):
                 leaf = Leaf.objects.filter(author=owner, body_text=body).first()
                 if leaf is not None:
                     self.owned(leaf)
+                    self.add_gallery(leaf, owner, key, label, colour, index, created_files)
                     continue
                 full = self.image(owner, key, label, colour, 2048, created_files)
                 self.image(owner, key, label, colour, 400, created_files)
@@ -212,6 +213,7 @@ class Command(BaseCommand):
                 leaf.state = 'closed' if index < 12 else 'open'
                 leaf.save(update_fields=['place', 'state', 'updated_at'])
                 LeafEntry.objects.create(leaf=leaf, kind='image', position=0, image_file=full, shared=True)
+                self.add_gallery(leaf, owner, key, label, colour, index, created_files)
                 if index < 12:
                     scheduled = timezone.now() + timedelta(days=index - 8) if index >= 9 else None
                     LeafPlacement.objects.create(leaf=leaf, placed_by=owner, target_content_type=ct,
@@ -228,6 +230,16 @@ class Command(BaseCommand):
             for group in targets:
                 follow, _ = follow_target(follower=shopper, target=group, daily_cap=5)
                 self.owned(follow)
+
+    def add_gallery(self, leaf, owner, key, label, colour, index, created_files):
+        from commons.gallery import replace_gallery
+        images = []
+        for angle in range(1 + index % 5):
+            photo_key = key if angle == 0 else f'{key}_angle_{angle + 1}'
+            full = self.image(owner, photo_key, f'{label} / {angle + 1}', colour, 2048, created_files)
+            thumbnail = self.image(owner, photo_key, f'{label} / {angle + 1}', colour, 400, created_files)
+            images.append({'image_file': str(full.pk), 'thumbnail_file': str(thumbnail.pk)})
+        replace_gallery(leaf=leaf, images=images, actor=owner)
 
     def assert_owned_deletion(self, obj, expected):
         collector = Collector(using='default')
