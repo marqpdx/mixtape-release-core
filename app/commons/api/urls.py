@@ -5,8 +5,10 @@ from django.urls import path
 from . import views
 from .lens_views import AreaLensView
 from .shopfront_views import ShopfrontView
+from .counter_views import CounterCatalogView
 
 urlpatterns = [
+    path('groups/<slug:slug>/catalog', CounterCatalogView.as_view(), name='commons-counter-catalog'),
     path('shopfronts/<slug:slug>', ShopfrontView.as_view(), name='commons-shopfront'),
     path('lens', AreaLensView.as_view(), name='commons-area-lens'),
     # CommonsItem CRUD
