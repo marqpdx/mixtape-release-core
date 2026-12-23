@@ -65,6 +65,9 @@ class LeafListCreateView(generics.ListCreateAPIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'include_unshared_images': True}
+
     def get_serializer_class(self):
         if self.request.method == "POST":
             return LeafCreateSerializer
@@ -85,6 +88,7 @@ class LeafListCreateView(generics.ListCreateAPIView):
 
         return qs.order_by("-updated_at" if drafts else "-published_at")
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         serializer = LeafCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -94,7 +98,8 @@ class LeafListCreateView(generics.ListCreateAPIView):
         image_file = None
         image_file_id = data.get("image_file")
         if image_file_id:
-            image_file = get_object_or_404(StoredFile, pk=image_file_id)
+            image_file = get_object_or_404(StoredFile, pk=image_file_id,
+                uploaded_by=request.user, deleted_at__isnull=True)
 
         leaf = quick_post_leaf(
             author=request.user,
@@ -106,8 +111,11 @@ class LeafListCreateView(generics.ListCreateAPIView):
             image_file=image_file,
             publish=data.get("publish", True),
         )
+        if '_gallery_images' in data:
+            from commons.gallery import replace_gallery
+            replace_gallery(leaf=leaf, images=data['_gallery_images'], actor=request.user)
         return Response(
-            LeafSerializer(leaf).data,
+            LeafSerializer(leaf, context=self.get_serializer_context()).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -118,6 +126,9 @@ class LeafDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
     serializer_class = LeafSerializer
     permission_classes = [permissions.IsAuthenticated, CanActForLeaf]
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'include_unshared_images': True}
 
     def get_queryset(self):
         return Leaf.objects.filter(deleted_at__isnull=True).select_related(

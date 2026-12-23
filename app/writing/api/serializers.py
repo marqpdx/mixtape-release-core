@@ -3,6 +3,7 @@
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
+from django.db.models import prefetch_related_objects
 from rest_framework import serializers
 import hashlib
 
@@ -738,7 +739,37 @@ class LeafCommentSerializer(serializers.ModelSerializer):
         return []
 
 
+class GalleryImageInput(serializers.Serializer):
+    image_file = serializers.UUIDField()
+    thumbnail_file = serializers.UUIDField(required=False, allow_null=True)
+    shared = serializers.BooleanField(required=False)
+
+
+class LeafGalleryField(serializers.Field):
+    def to_internal_value(self, data):
+        from commons.gallery import gallery_limit
+        serializer = GalleryImageInput(data=data, many=True)
+        serializer.is_valid(raise_exception=True)
+        if len(serializer.validated_data) > gallery_limit():
+            raise serializers.ValidationError(f'At most {gallery_limit()} photos are allowed.')
+        return {'_gallery_images': serializer.validated_data}
+
+    def to_representation(self, leaf):
+        if isinstance(leaf, dict):
+            return GalleryImageInput(leaf.get('_gallery_images', []), many=True).data
+        return self.parent.gallery_data(leaf)
+
+
+class LeafGalleryListSerializer(serializers.ListSerializer):
+    def to_representation(self, data):
+        from commons.gallery import gallery_prefetch
+        leaves = list(data.all() if hasattr(data, 'all') else data)
+        prefetch_related_objects(leaves, gallery_prefetch())
+        return super().to_representation(leaves)
+
+
 class LeafSerializer(serializers.ModelSerializer):
+    images = LeafGalleryField(source='*', required=False)
     offering = serializers.SerializerMethodField()
     card_type = serializers.SerializerMethodField()
     appearance_id = serializers.SerializerMethodField()
@@ -753,6 +784,7 @@ class LeafSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Leaf
+        list_serializer_class = LeafGalleryListSerializer
         fields = [
             "id", "author", "body_text", "body_json", "caption",
             "kind", "origin_seed", "promoted_to",
@@ -762,6 +794,7 @@ class LeafSerializer(serializers.ModelSerializer):
             "created_at", "updated_at", "comment_count", "sponsor_content_type", "sponsor_object_id",
             "appearance_id", "appeared_at",
             "offering", "card_type",
+            "images",
         ]
         read_only_fields = [
             "id", "author", "origin_seed", "promoted_to",
@@ -788,10 +821,31 @@ class LeafSerializer(serializers.ModelSerializer):
         appearance = getattr(obj, '_feed_appearance', None)
         return appearance[1].isoformat() if appearance else None
 
+    def gallery_data(self, obj):
+        from commons.gallery import gallery_images
+        if not hasattr(self, '_gallery_cache'):
+            self._gallery_cache = {}
+        if obj.pk not in self._gallery_cache:
+            self._gallery_cache[obj.pk] = gallery_images(obj,
+                include_unshared=self.context.get('include_unshared_images', False))
+        return self._gallery_cache[obj.pk]
+
     def get_image_file(self, obj):
-        if obj.image_file:
-            return obj.image_file.url
-        return None
+        images = self.gallery_data(obj)
+        return images[0]['image_url'] if images else None
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        from commons.gallery import replace_gallery
+        missing = object()
+        images = validated_data.pop('_gallery_images', missing)
+        Leaf.objects.select_for_update().get(pk=instance.pk)
+        instance.refresh_from_db()
+        instance = super().update(instance, validated_data)
+        if images is not missing:
+            replace_gallery(leaf=instance, images=images, actor=self.context['request'].user)
+        getattr(self, '_gallery_cache', {}).pop(instance.pk, None)
+        return instance
 
     def get_audio_file(self, obj):
         if obj.audio_file:
@@ -826,9 +880,15 @@ class LeafCreateSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=Leaf.LEAF_KIND_CHOICES, default="text")
     link_url = serializers.URLField(required=False, allow_null=True)
     image_file = serializers.UUIDField(required=False, allow_null=True)
+    images = LeafGalleryField(source='*', required=False)
     publish = serializers.BooleanField(required=False, default=True)
     sponsor_type = serializers.ChoiceField(choices=['user', 'member', 'group'], required=False)
     sponsor_id = serializers.UUIDField(required=False)
+
+    def validate(self, attrs):
+        if '_gallery_images' in attrs and attrs.get('image_file'):
+            raise serializers.ValidationError('Use images or the legacy image_file field, not both.')
+        return attrs
 
 
 class ReferenceLeafCreateSerializer(serializers.Serializer):

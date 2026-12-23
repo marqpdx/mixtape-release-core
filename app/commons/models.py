@@ -305,6 +305,10 @@ class LeafEntry(BaseModel):
         "files.StoredFile", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="leaf_entry_images",
     )
+    thumbnail_file = models.ForeignKey(
+        "files.StoredFile", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='leaf_entry_thumbnails',
+    )
     audio_file = models.ForeignKey(
         "files.StoredFile", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="leaf_entry_audio",
