@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import timedelta
 from io import BytesIO
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -28,7 +29,7 @@ from fundamentals.services.follow_service import follow_target
 from groups.models import Group, GroupDecorator, GroupHasDecorator, GroupMembership
 from groups.services.groups import GroupService
 from tapestry.models import Location, Place
-from writing.models import LeafPlacement
+from writing.models import LeafPlacement, Seed
 from writing.services import quick_post_leaf
 
 MARKER = 'demo_seed_commons'
@@ -64,10 +65,35 @@ class Command(BaseCommand):
         action = parser.add_mutually_exclusive_group()
         action.add_argument('--purge', action='store_true')
         action.add_argument('--reset', action='store_true')
+        parser.add_argument('--clear-generated-seeds', action='store_true',
+            help='Remove only manifest-owned synthetic Seeds linked to demo pieces; preserve raw captures.')
+        parser.add_argument('--photo-dir', type=Path,
+            help='Offline photo pack with photos.json and processed 2048px/400px JPEGs.')
 
     def handle(self, *args, **options):
         self.root = require_local()
         self.manifest_path = self.root / f'{MARKER}_manifest.json'
+        self.photo_dir = options.get('photo_dir')
+        self.photos = {}
+        if self.photo_dir:
+            try:
+                self.photos = json.loads((self.photo_dir / 'photos.json').read_text())
+                if not isinstance(self.photos, dict):
+                    raise ValueError('Photo manifest must be an object')
+                for kind, *_ in SHOPS:
+                    if not self.photos.get(kind):
+                        raise ValueError('Missing shop photo selection')
+                    for photo in self.photos[kind]:
+                        for size in (2048, 400):
+                            name = photo[str(size)]
+                            if Path(name).name != name or not name.endswith('.jpg'):
+                                raise ValueError('Photo filenames must be plain JPEG basenames')
+                            with Image.open(self.photo_dir / name) as image:
+                                if image.format != 'JPEG' or image.size != (size, size):
+                                    raise ValueError('Photo pack must contain processed square JPEGs')
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise CommandError('Invalid offline photo pack; no data changed.') from exc
+        self.clear_seeds = options.get('clear_generated_seeds', False)
         if options['purge'] or options['reset']:
             self.purge()
         if not options['purge']:
@@ -116,6 +142,10 @@ class Command(BaseCommand):
                 post_save.connect(record, weak=False, dispatch_uid=MARKER)
                 try:
                     self.make_dataset(created_files)
+                    if self.clear_seeds:
+                        self.clear_generated_seeds()
+                    if self.photos:
+                        self.manifest['photo_credits'] = self.photos
                 finally:
                     post_save.disconnect(dispatch_uid=MARKER)
                 after = json.dumps(self.manifest, sort_keys=True)
@@ -139,19 +169,27 @@ class Command(BaseCommand):
 
     def image(self, owner, key, label, colour, size, created_files):
         name = f'{MARKER}_{key}_{size}.jpg'
+        photo_bytes = None
+        kind, number, *_ = key.split('_')
+        if self.photos.get(kind):
+            photo = self.photos[kind][(int(number) - 1) % len(self.photos[kind])]
+            photo_bytes = (self.photo_dir / photo[str(size)]).read_bytes()
+            name = f'{MARKER}_{key}_{size}_photo_{sha256(photo_bytes).hexdigest()[:12]}.jpg'
         path = f'{MARKER}/{name}'
         stored = StoredFile.objects.filter(file_path=path).first()
         if stored is not None:
             self.owned(stored)
         if not default_storage.exists(path):
-            image = Image.new('RGB', (400, 400), colour)
-            draw = ImageDraw.Draw(image)
-            draw.text((28, 180), label, fill='white')
-            draw.text((28, 210), 'COMMONS DEMO', fill='white')
-            image = image.resize((size, size), Image.Resampling.LANCZOS)
-            output = BytesIO()
-            image.save(output, format='JPEG', quality=85)
-            saved = default_storage.save(path, ContentFile(output.getvalue()))
+            if photo_bytes is None:
+                image = Image.new('RGB', (400, 400), colour)
+                draw = ImageDraw.Draw(image)
+                draw.text((28, 180), label, fill='white')
+                draw.text((28, 210), 'COMMONS DEMO', fill='white')
+                image = image.resize((size, size), Image.Resampling.LANCZOS)
+                output = BytesIO()
+                image.save(output, format='JPEG', quality=85)
+                photo_bytes = output.getvalue()
+            saved = default_storage.save(path, ContentFile(photo_bytes))
             if saved != path:
                 default_storage.delete(saved)
                 raise CommandError('Unexpected demo media name collision.')
@@ -240,6 +278,27 @@ class Command(BaseCommand):
             thumbnail = self.image(owner, photo_key, f'{label} / {angle + 1}', colour, 400, created_files)
             images.append({'image_file': str(full.pk), 'thumbnail_file': str(thumbnail.pk)})
         replace_gallery(leaf=leaf, images=images, actor=owner)
+
+    def clear_generated_seeds(self):
+        """Remove the old loader's provenance copies, never intentional captures."""
+        expected = {tuple(row) for row in self.manifest['rows']}
+        seed_ids = [pk for label, pk in expected if label == Seed._meta.label_lower]
+        removed_ids = set()
+        for seed in Seed.objects.filter(pk__in=seed_ids).select_for_update():
+            leaves = list(Leaf.objects.filter(origin_seed=seed))
+            matching = [leaf for leaf in leaves if (Leaf._meta.label_lower, str(leaf.pk)) in expected
+                and leaf.author_id == seed.author_id and leaf.body_text == seed.body_text
+                and f'[{MARKER}:' in leaf.body_text]
+            if not matching or not seed.author.username.startswith(f'{MARKER}_'):
+                continue
+            if len(matching) != len(leaves):
+                raise CommandError('Generated Seed has references outside the demo; no cleanup performed.')
+            self.assert_owned_deletion(seed, expected)
+            removed_ids.add(str(seed.pk))
+            seed.delete()
+        self.manifest['rows'] = [row for row in self.manifest['rows']
+            if not (row[0] == Seed._meta.label_lower and row[1] in removed_ids)]
+        self.stdout.write(f'Removed {len(removed_ids)} generated fixture Seeds; intentional captures preserved.')
 
     def assert_owned_deletion(self, obj, expected):
         collector = Collector(using='default')

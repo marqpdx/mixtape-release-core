@@ -1,9 +1,11 @@
 from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.files.storage import default_storage
 from django.core.management import call_command, CommandError
 from django.db import connection
 from django.test import TestCase, override_settings
@@ -14,7 +16,7 @@ from fundamentals.models import Follow
 from groups.models import Group
 from groups.services.groups import GroupService
 from tapestry.models import Location, Place
-from writing.models import LeafPlacement
+from writing.models import LeafPlacement, Seed
 
 
 class DemoSeedCommonsTests(TestCase):
@@ -58,6 +60,8 @@ class DemoSeedCommonsTests(TestCase):
         self.assertEqual(Group.objects.filter(slug__startswith='demo-seed-commons-').count(), 2)
         leaves = Leaf.objects.filter(author__username__startswith='demo_seed_commons_')
         self.assertEqual(leaves.count(), 30)
+        self.assertFalse(Seed.objects.exists())
+        self.assertFalse(leaves.filter(origin_seed__isnull=False).exists())
         self.assertTrue(leaves.filter(state='open').exists())
         self.assertTrue(LeafPlacement.objects.filter(leaf__in=leaves, status='scheduled').exists())
         self.assertEqual(LeafEntry.objects.filter(leaf__in=leaves, kind='image', deleted_at__isnull=True).count(), 90)
@@ -140,3 +144,51 @@ class DemoSeedCommonsTests(TestCase):
         with self.assertRaises(CommandError):
             self.seed(purge=True)
         self.assertEqual(self.counts(), before)
+
+    def test_cleanup_removes_only_manifested_legacy_provenance_copies(self):
+        self.seed()
+        leaf = Leaf.objects.filter(author__username='demo_seed_commons_vintage_owner').first()
+        legacy = Seed.objects.create(author=leaf.author, body_text=leaf.body_text)
+        leaf.origin_seed = legacy
+        leaf.save(update_fields=['origin_seed'])
+        raw = Seed.objects.create(author=leaf.author, body_text='My actual voice note')
+        manifest_path = self.root / 'demo_seed_commons_manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['rows'].append([Seed._meta.label_lower, str(legacy.pk)])
+        manifest_path.write_text(json.dumps(manifest))
+        external = Leaf.objects.create(author=self.real_owner, sponsor=self.real_group,
+            body_text='An independently created reference', origin_seed=legacy)
+        with self.assertRaises(CommandError):
+            self.seed(clear_generated_seeds=True)
+        self.assertTrue(Seed.objects.filter(pk=legacy.pk).exists())
+        external.delete()
+        output = self.seed(clear_generated_seeds=True)
+        self.assertIn('Removed 1 generated fixture Seeds', output)
+        self.assertFalse(Seed.objects.filter(pk=legacy.pk).exists())
+        self.assertTrue(Seed.objects.filter(pk=raw.pk).exists())
+        leaf.refresh_from_db()
+        self.assertIsNone(leaf.origin_seed_id)
+        self.assertNotIn([Seed._meta.label_lower, str(legacy.pk)], json.loads(manifest_path.read_text())['rows'])
+        self.assertIn('Removed 0 generated fixture Seeds', self.seed(clear_generated_seeds=True))
+
+    def test_offline_photo_pack_upgrades_demo_images_and_remains_idempotent(self):
+        from PIL import Image
+        self.seed()
+        with TemporaryDirectory() as directory:
+            photo_dir = Path(directory)
+            for size in (2048, 400):
+                Image.new('RGB', (size, size), '#aa3311').save(photo_dir / f'photo-{size}.jpg')
+            photo = {'2048': 'photo-2048.jpg', '400': 'photo-400.jpg',
+                'photographer': 'Fixture photographer', 'page_url': 'https://unsplash.com/photos/fixture'}
+            (photo_dir / 'photos.json').write_text(json.dumps({'vintage': [photo], 'ceramics': [photo]}))
+            self.seed(photo_dir=photo_dir)
+            before = self.counts()
+            self.seed(photo_dir=photo_dir)
+            self.assertEqual(self.counts(), before)
+            leaf = Leaf.objects.filter(author__username='demo_seed_commons_vintage_owner').first()
+            self.assertIn('_photo_', leaf.image_file.file_path)
+            with default_storage.open(leaf.image_file.file_path, 'rb') as image_file:
+                with Image.open(image_file) as image:
+                    self.assertEqual(image.size, (2048, 2048))
+            manifest = json.loads((self.root / 'demo_seed_commons_manifest.json').read_text())
+            self.assertEqual(manifest['photo_credits']['vintage'][0]['photographer'], 'Fixture photographer')

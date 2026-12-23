@@ -144,7 +144,8 @@ def quick_post_leaf(*, author, body_text="", body_json=None, kind="text",
                     publish=True, sponsor=None):
     """
     Create a Leaf directly from the Composer.
-    Creates a Seed for provenance, then creates a Leaf.
+    Direct composition creates a Leaf, without manufacturing a raw capture.
+    Only promote_seed_to_leaf links a Leaf to an intentionally captured Seed.
     If publish=False, the Leaf is saved as a draft (published_at=None).
     """
     from commons.models import Leaf
@@ -153,14 +154,6 @@ def quick_post_leaf(*, author, body_text="", body_json=None, kind="text",
     sponsor = sponsor if sponsor is not None else author
     if not can_act_for_sponsor(author, sponsor):
         raise PromotionError("Not allowed to create a Leaf for this sponsor.")
-
-    # Create a Seed for provenance
-    seed = Seed.objects.create(
-        author=author,
-        body_text=body_text,
-        kind="voice" if kind == "voice" else "text",
-        audio_file=audio_file,
-    )
 
     if body_json is None:
         body_json = plaintext_to_tiptap_json(body_text) if body_text else {}
@@ -171,7 +164,6 @@ def quick_post_leaf(*, author, body_text="", body_json=None, kind="text",
         sponsor=sponsor,
         body_json=body_json,
         kind=kind,
-        origin_seed=seed,
         audio_file=audio_file,
         image_file=image_file,
         link_url=link_url,
