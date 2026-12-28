@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# crossroads-migrate: deploy a core commit and its Django migrations on Crossroads.
+#
+# The CTO runs this on Crossroads, as the user that owns the core checkout
+# (`crossroads`), with sudo available. It always takes a database backup first,
+# stops if the migration plan is not the one the agent said to expect, and waits
+# for a typed "yes" before touching the database.
+#
+# Usage:
+#   crossroads-migrate --expect FILE [--commit SHA] [--dry-run]
+#   crossroads-migrate --help
+#
+# No secrets and no database name live in this file: the name is read from
+# Django's settings at run time.
+
+set -euo pipefail
+
+# ---- Settings (override by environment; defaults are the Crossroads layout) ----
+CHECKOUT="${CM_CHECKOUT:-/var/www/crossroads/app}"       # git checkout of core
+DJANGO_DIR="${CM_DJANGO_DIR:-$CHECKOUT/app}"             # holds manage.py
+PYTHON="${CM_PYTHON:-$CHECKOUT/venv/bin/python}"
+ENV_FILE="${CM_ENV_FILE:-$CHECKOUT/.env.prod}"           # same file the API unit reads
+SETTINGS_MODULE="${CM_SETTINGS_MODULE:-mixtape.settings.prod}"
+BACKUP_DIR="${CM_BACKUP_DIR:-/var/backups/crossroads-migrate}"
+LOG_FILE="${CM_LOG_FILE:-/var/log/crossroads/migrate.log}"
+KEEP_NEWEST="${CM_KEEP_NEWEST:-5}"                       # dumps always kept
+KEEP_DAYS="${CM_KEEP_DAYS:-30}"                          # older than this and not in the newest N: deleted
+UNIT_API="${CM_UNIT_API:-crossroads-api}"
+UNIT_GLOB="${CM_UNIT_GLOB:-crossroads-celery-*}"
+UNIT_BEAT="${CM_UNIT_BEAT:-crossroads-celery-beat}"
+
+EXPECT_FILE=""
+TARGET_COMMIT=""
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+crossroads-migrate: deploy a core commit and its migrations on Crossroads.
+
+Run on Crossroads, as the user that owns the core checkout (crossroads), with sudo.
+
+  crossroads-migrate --expect FILE [--commit SHA] [--dry-run]
+
+  --expect FILE   The migrations the agent expects the plan to contain: one
+                  "app migration" per line, e.g.  commons 0008_leaf_sponsor
+                  (blank lines and # comments are ignored; order does not matter).
+  --commit SHA    Deploy this commit (fast-forward only). Default: the branch's upstream.
+  --dry-run       Steps 1-4 only: preflight, backup, pull, plan check. No migrate,
+                  no restart. The checkout is put back on its previous commit.
+
+Any stop before the migrate also puts the checkout back on its previous commit.
+
+Steps: preflight; backup (pg_dump -Fc, always); pull (--ff-only); plan check against
+the expected list; show plan and wait for a typed "yes"; migrate; restart the API and
+the celery units; check; log one line.
+
+WAY BACK (the dump path and previous commit are printed at the end of every run and
+written to the run log):
+  1. Stop the writers:   sudo systemctl stop crossroads-api 'crossroads-celery-*'
+  2. Restore the dump:   sudo -u postgres pg_restore --clean --if-exists -d <database name> <dump>
+                         (the database name is printed in the run log line's header; if
+                         unsure: manage.py shell -c "from django.conf import settings; print(settings.DATABASES['default']['NAME'])")
+  3. Previous code:      cd /var/www/crossroads/app && git checkout <previous commit>
+  4. Start again:        sudo systemctl start crossroads-api 'crossroads-celery-*'
+Restoring discards everything written to the database since the backup. After the
+database holds real orders or members, prefer reversing the one migration by hand.
+
+Backups: kept in /var/backups/crossroads-migrate. The newest 5 are always kept; older
+ones are deleted after 30 days. Nothing is deleted on a failed run.
+Log: /var/log/crossroads/migrate.log
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --expect)  EXPECT_FILE="${2:-}"; shift 2 ;;
+    --commit)  TARGET_COMMIT="${2:-}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n== %s\n' "$*"; }
+PRE_MIGRATE=1; OLD_FULL=""
+# Before the database is touched, any stop puts the checkout back where it was.
+undo_code() {
+  if [ "$PRE_MIGRATE" = 1 ] && [ -n "$OLD_FULL" ] && [ "$(git -C "$CHECKOUT" rev-parse HEAD 2>/dev/null)" != "$OLD_FULL" ]; then
+    git -C "$CHECKOUT" reset -q --hard "$OLD_FULL" && printf 'code put back at %s\n' "$OLD_COMMIT"
+  fi
+}
+die()  { printf '\nSTOPPED: %s\n' "$*" >&2; undo_code; log_run "STOPPED: $*"; exit 1; }
+
+RUN_START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+OLD_COMMIT="?"; NEW_COMMIT="?"; DUMP_PATH="-"; DB_NAME="?"
+
+log_run() {
+  # One line per run: time, user, old and new commit, backup path, result.
+  local line
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) user=$(id -un) db=$DB_NAME old=$OLD_COMMIT new=$NEW_COMMIT backup=$DUMP_PATH dry_run=$DRY_RUN result=$1"
+  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+  printf '%s\n' "$line" >> "$LOG_FILE" 2>/dev/null || printf 'WARNING: could not write %s\n' "$LOG_FILE" >&2
+}
+
+# Read KEY=VALUE lines without executing anything in the file.
+load_env() {
+  local line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"; val="${line#*=}"
+    case "$key" in *[!A-Za-z0-9_]*|'') continue ;; esac
+    case "$val" in \"*\") val="${val#\"}"; val="${val%\"}" ;; \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+    export "$key=$val"
+  done < "$ENV_FILE"
+}
+
+manage() { ( cd "$DJANGO_DIR" && "$PYTHON" manage.py "$@" ); }
+
+# ---- 1. Preflight ----
+step "1. Preflight"
+[ -n "$EXPECT_FILE" ] || { usage >&2; die "--expect FILE is required"; }
+[ -r "$EXPECT_FILE" ] || die "cannot read expected-plan file: $EXPECT_FILE"
+[ -d "$CHECKOUT/.git" ] || die "no git checkout at $CHECKOUT"
+[ -r "$ENV_FILE" ] || die "cannot read $ENV_FILE"
+[ -x "$PYTHON" ] || die "no python at $PYTHON"
+
+owner="$(stat -c %U "$CHECKOUT" 2>/dev/null || stat -f %Su "$CHECKOUT")"
+[ "$(id -un)" = "$owner" ] || die "run as '$owner' (owner of $CHECKOUT); you are '$(id -un)'"
+say "host: $(hostname)   user: $(id -un)   checkout: $CHECKOUT"
+
+load_env
+export DJANGO_SETTINGS_MODULE="$SETTINGS_MODULE"
+DB_NAME="$(manage shell -c "from django.conf import settings; print(settings.DATABASES['default']['NAME'])" 2>/dev/null | tail -n 1)" \
+  || die "could not read the database name from Django settings"
+[ -n "$DB_NAME" ] || die "empty database name from Django settings"
+say "database: $DB_NAME"
+
+[ -z "$(git -C "$CHECKOUT" status --porcelain --untracked-files=no)" ] \
+  || die "the core checkout has uncommitted changes; a fast-forward would be unsafe"
+OLD_COMMIT="$(git -C "$CHECKOUT" rev-parse --short HEAD)"
+OLD_FULL="$(git -C "$CHECKOUT" rev-parse HEAD)"
+say "current commit: $OLD_COMMIT"
+
+mkdir -p "$BACKUP_DIR" || die "cannot create $BACKUP_DIR"
+[ -w "$BACKUP_DIR" ] || die "$BACKUP_DIR is not writable by $(id -un)"
+db_bytes="$(sudo -u postgres psql -Atc "select pg_database_size('$DB_NAME')" 2>/dev/null)" \
+  || die "cannot read the database size (sudo -u postgres psql failed)"
+free_kb="$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')"
+need_kb=$(( db_bytes * 3 / 2 / 1024 ))     # custom-format dumps are smaller than the database; 1.5x is conservative
+[ "$free_kb" -gt "$need_kb" ] || die "not enough disk in $BACKUP_DIR: need about ${need_kb} KB, have ${free_kb} KB"
+say "disk: ${free_kb} KB free, about ${need_kb} KB needed"
+
+# ---- 2. Backup, always ----
+step "2. Backup"
+DUMP_PATH="$BACKUP_DIR/${DB_NAME}-$(date -u +%Y%m%dT%H%M%SZ)-pre-${OLD_COMMIT}.dump"
+if ! sudo -u postgres pg_dump -Fc "$DB_NAME" > "$DUMP_PATH"; then
+  rm -f "$DUMP_PATH"; DUMP_PATH="-"; die "pg_dump failed; nothing was changed"
+fi
+chmod 600 "$DUMP_PATH"
+[ -s "$DUMP_PATH" ] || { rm -f "$DUMP_PATH"; DUMP_PATH="-"; die "backup is empty; nothing was changed"; }
+say "backup: $DUMP_PATH ($(du -h "$DUMP_PATH" | cut -f1))"
+
+# ---- 3. Pull ----
+step "3. Pull (fast-forward only)"
+git -C "$CHECKOUT" fetch --quiet || die "git fetch failed"
+if [ -n "$TARGET_COMMIT" ]; then
+  git -C "$CHECKOUT" merge --ff-only "$TARGET_COMMIT" || die "cannot fast-forward to $TARGET_COMMIT"
+else
+  git -C "$CHECKOUT" merge --ff-only '@{u}' || die "cannot fast-forward to the upstream branch"
+fi
+NEW_COMMIT="$(git -C "$CHECKOUT" rev-parse --short HEAD)"
+say "previous commit: $OLD_COMMIT   now: $NEW_COMMIT"
+
+# ---- 4. Plan check ----
+step "4. Plan check"
+plan_raw="$(manage migrate --plan 2>&1)" || { printf '%s\n' "$plan_raw" >&2; die "migrate --plan failed"; }
+# Plan lines look like "app.0001_name"; operation lines are indented.
+plan_list="$(printf '%s\n' "$plan_raw" | awk '/^[A-Za-z0-9_]+\.[0-9]+_[A-Za-z0-9_]+/ {sub(/\./," "); print $1" "$2}' | sort -u)"
+expect_list="$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$EXPECT_FILE" | awk '{print $1" "$2}' | sort -u)"
+if [ "$plan_list" != "$expect_list" ]; then
+  say "The plan differs from the expected list. (< expected only, > plan only)"
+  diff <(printf '%s\n' "$expect_list") <(printf '%s\n' "$plan_list") || true
+  die "plan differs from $EXPECT_FILE. Database unchanged; backup kept at $DUMP_PATH"
+fi
+n_plan="$(printf '%s\n' "$plan_list" | grep -c . || true)"
+say "plan matches the expected list: $n_plan migration(s)"
+
+if [ "$DRY_RUN" = 1 ]; then
+  printf '%s\n' "$plan_list"
+  undo_code
+  say "dry run: stopping here. Database and code unchanged (the plan was checked against $NEW_COMMIT)."
+  log_run "dry-run-ok"
+  exit 0
+fi
+
+# ---- 5. Confirm ----
+step "5. Confirm"
+if [ "$n_plan" = 0 ]; then
+  say "Nothing to migrate. The restart below will still run."
+else
+  printf '%s\n' "$plan_list"
+fi
+say "Summary: deploy $OLD_COMMIT -> $NEW_COMMIT, apply $n_plan migration(s) to '$DB_NAME', restart the API and celery units."
+say "Backup: $DUMP_PATH"
+printf 'Type yes to continue: '
+read -r answer < "${CM_TTY:-/dev/tty}" || answer=""
+[ "$answer" = "yes" ] || die "not confirmed. Database unchanged; backup kept at $DUMP_PATH"
+
+# ---- 6. Migrate and restart ----
+step "6. Migrate and restart"
+units="$(systemctl list-units --all --plain --no-legend "$UNIT_GLOB" | awk '{print $1}')"
+printf '%s\n' "$units" | grep -qx "${UNIT_BEAT}.service" \
+  || die "celery beat ($UNIT_BEAT) is not among the $UNIT_GLOB units; database unchanged"
+PRE_MIGRATE=0
+if ! manage migrate; then
+  log_run "FAILED-migrate"
+  say "migrate FAILED. The database may be partly migrated. See the way back: crossroads-migrate --help"
+  say "backup: $DUMP_PATH   previous commit: $OLD_COMMIT"
+  exit 1
+fi
+# shellcheck disable=SC2086
+sudo systemctl restart "$UNIT_API" $units || { log_run "FAILED-restart"; die "restart failed; migrations are applied. backup: $DUMP_PATH"; }
+
+# ---- 7. Check ----
+step "7. Check"
+fail=0
+apps="$(printf '%s\n' "$expect_list" | awk 'NF {print $1}' | sort -u | tr '\n' ' ')"
+if [ -n "${apps// /}" ]; then
+  # shellcheck disable=SC2086
+  if manage showmigrations $apps | grep -F '[ ]'; then say "FAIL: unapplied migrations remain (listed above)"; fail=1; else say "ok: no unapplied migrations for: $apps"; fi
+fi
+if manage check --deploy; then say "ok: check --deploy"; else say "FAIL: check --deploy"; fail=1; fi
+sleep 3
+# shellcheck disable=SC2086
+for u in "$UNIT_API" $units; do
+  if systemctl is-active --quiet "$u"; then say "ok: $u active"; else say "FAIL: $u not active"; fail=1; fi
+done
+
+# ---- 8. Log, 9. Retention ----
+if [ "$fail" = 0 ]; then
+  log_run "ok"
+  step "Done"
+  say "Deployed $NEW_COMMIT (was $OLD_COMMIT). Backup kept: $DUMP_PATH"
+  # Keep the newest $KEEP_NEWEST dumps; delete older ones only past $KEEP_DAYS days.
+  # shellcheck disable=SC2012
+  ls -1t "$BACKUP_DIR"/*.dump 2>/dev/null | tail -n +$((KEEP_NEWEST + 1)) | while read -r old; do
+    if [ -n "$(find "$old" -mtime +"$KEEP_DAYS" -print 2>/dev/null)" ]; then rm -f -- "$old" && say "pruned old backup: $old"; fi
+  done
+else
+  log_run "FAILED-check"
+  say ""; say "A check failed. Nothing was rolled back. backup: $DUMP_PATH   previous commit: $OLD_COMMIT"
+  say "Way back: crossroads-migrate --help"
+  exit 1
+fi
