@@ -33,6 +33,7 @@ class AuthEndpointsPermissionsTestCase(APITestCase):
 
         # Create test groups
         self.group1 = Group.objects.create(
+            sponsor=self.user,
             title="Education Hub",
             slug="education-hub",
             description="Test education group",
@@ -41,6 +42,7 @@ class AuthEndpointsPermissionsTestCase(APITestCase):
             additional_permissions=[]
         )
         self.group2 = Group.objects.create(
+            sponsor=self.user,
             title="Community Center",
             slug="community-center",
             description="Test community group",
@@ -435,6 +437,7 @@ class DRFPermissionClassesTestCase(APITestCase):
             password="testpass123"
         )
         self.group = Group.objects.create(
+            sponsor=self.user,
             title="Test Group",
             slug="test-group",
             description="Test group for permissions",
