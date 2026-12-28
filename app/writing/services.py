@@ -19,6 +19,8 @@ class WorkingCopyConflict(Exception):
 
 def get_editing_document(piece, user, *, create=False, lock=False):
     """Use one author-owned draft for group pieces; preserve personal and Dispatch drafts."""
+    if piece.status == "archived":
+        raise WorkingCopyConflict("This draft is archived. Restore it to edit.")
     copies = WorkingDocument.objects.filter(piece=piece)
     if lock:
         copies = copies.select_for_update()

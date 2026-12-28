@@ -483,6 +483,9 @@ class WritingPieceSuggestedRevisionCreateView(generics.GenericAPIView):
         )
 
 
+ARCHIVED_DETAIL = "This draft is archived. Restore it first."
+
+
 class WritingPieceListCreateView(generics.ListCreateAPIView):
     serializer_class = WritingPieceSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -561,6 +564,11 @@ class WritingPieceRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIVie
 
     def get_queryset(self):
         return WritingPiece.objects.all()
+
+    def update(self, request, *args, **kwargs):
+        if self.get_object().status == "archived":
+            return Response({"detail": ARCHIVED_DETAIL}, status=status.HTTP_409_CONFLICT)
+        return super().update(request, *args, **kwargs)
 
 
 class WritingPiecePublicView(generics.RetrieveAPIView):
@@ -711,6 +719,8 @@ class WritingPieceScheduleView(generics.GenericAPIView):
         from django.utils.dateparse import parse_datetime
         piece = get_object_or_404(WritingPiece, pk=pk, author=request.user)
         self.check_object_permissions(request, piece)
+        if piece.status == "archived":
+            return Response({"detail": ARCHIVED_DETAIL}, status=status.HTTP_409_CONFLICT)
 
         dt = parse_datetime(request.data.get("scheduled_for") or "")
         if not dt:
@@ -970,6 +980,9 @@ class WritingPiecePublishAndPlaceView(generics.GenericAPIView):
 
         piece = self.get_piece(pk)
 
+        if piece.status == "archived":
+            return Response({"error": ARCHIVED_DETAIL}, status=status.HTTP_409_CONFLICT)
+
         if piece.is_empty:
             return Response({"error": "Cannot publish empty content"}, status=400)
 
@@ -1022,6 +1035,43 @@ class WritingPieceUnpublishView(generics.GenericAPIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class _DraftArchiveStateView(generics.GenericAPIView):
+    """Move a piece between draft and archived. Draft owner, piece author or staff."""
+    serializer_class = WritingPieceSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    from_status = None
+    transition = None
+
+    @transaction.atomic
+    def post(self, request, pk=None):
+        from dispatch.access import can_access_group_dispatch_piece
+
+        piece = get_object_or_404(WritingPiece.objects.select_for_update(), pk=pk)
+        user = request.user
+        owns = piece.author_id == user.id or WorkingDocument.objects.filter(piece=piece, user=user).exists()
+        if not user.is_staff and not (owns and can_access_group_dispatch_piece(user, piece)):
+            raise PermissionDenied("Only the draft owner or the piece author can do this.")
+        if piece.status != self.from_status:
+            return Response(
+                {"detail": f"This piece is not {self.from_status}."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        getattr(piece, self.transition)()
+        return Response(self.get_serializer(piece).data, status=status.HTTP_200_OK)
+
+
+class WritingPieceArchiveView(_DraftArchiveStateView):
+    """POST /api/writing/pieces/<uuid:pk>/archive"""
+    from_status = "draft"
+    transition = "archive"
+
+
+class WritingPieceRestoreView(_DraftArchiveStateView):
+    """POST /api/writing/pieces/<uuid:pk>/restore"""
+    from_status = "archived"
+    transition = "restore"
 
 
 class WritingCommentListCreateView(generics.ListCreateAPIView):

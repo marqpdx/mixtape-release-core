@@ -74,6 +74,8 @@ from .views import (
     WritingPieceScheduleView,
     WritingPieceTagsView,
     WritingPieceUnpublishView,
+    WritingPieceArchiveView,
+    WritingPieceRestoreView,
     WritingPieceUnpinView,
     WorkingDocumentApplyView,
     WorkingDocumentUpsertView,
@@ -155,6 +157,8 @@ urlpatterns = [
     path("pieces/<uuid:pk>/publish", WritingPiecePublishAndPlaceView.as_view(), name="writingpiece-publish"),
     path("pieces/<uuid:pk>/schedule", WritingPieceScheduleView.as_view(), name="writingpiece-schedule"),
     path("pieces/<uuid:pk>/unpublish", WritingPieceUnpublishView.as_view(), name="writingpiece-unpublish"),
+    path("pieces/<uuid:pk>/archive", WritingPieceArchiveView.as_view(), name="writingpiece-archive"),
+    path("pieces/<uuid:pk>/restore", WritingPieceRestoreView.as_view(), name="writingpiece-restore"),
 
 
 

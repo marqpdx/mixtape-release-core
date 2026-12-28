@@ -157,6 +157,7 @@ class SponsorDraftsListView(generics.ListAPIView):
       - sponsor_type: 'group' or 'member'
       - sponsor_slug: slug of the sponsor
       - search: case-insensitive substring in title, excerpt, or complete draft text
+      - status: 'draft' (default) or 'archived'
     """
     serializer_class = WorkingDocumentListSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -189,11 +190,13 @@ class SponsorDraftsListView(generics.ListAPIView):
         # Get filter parameter: 'my', 'shared', 'all'
         filter_type = self.request.query_params.get("filter", "my")
 
+        piece_status = "archived" if self.request.query_params.get("status") == "archived" else "draft"
+
         # Base queryset for drafts
         base_qs = WorkingDocument.objects.filter(
             piece__sponsor_content_type=content_type,
             piece__sponsor_object_id=sponsor.id,
-            piece__status="draft",
+            piece__status=piece_status,
         ).select_related(
             "piece",
             "piece__author",

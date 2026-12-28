@@ -362,6 +362,11 @@ class WritingPiece(BaseContent, PublishableContentMixin):
         self.status = "archived"
         self.save(update_fields=["status", "updated_at"])
 
+    def restore(self):
+        """Return an archived piece to draft."""
+        self.status = "draft"
+        self.save(update_fields=["status", "updated_at"])
+
     def pin(self, rank: int | None = None):
         self.pinned_at = timezone.now()
         self.pinned_rank = rank

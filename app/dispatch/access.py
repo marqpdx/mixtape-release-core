@@ -33,15 +33,23 @@ def accessible_dispatch_content(user, *, write=False):
         piece__sponsor_content_type=group_type,
     ).exclude(piece__sponsor_object_id__in=active_group_ids(user))
 
+    archived_draft = WorkingDocument.objects.filter(
+        dispatch_content_id=OuterRef("pk"),
+        piece__status="archived",
+    )
+
     assignments = {"collaborator_assignments__user": user}
     if write:
         assignments["collaborator_assignments__role"] = "editor"
-    return (
+    content = (
         DispatchContent.objects.filter(**assignments)
         .annotate(_inaccessible_group_draft=Exists(inaccessible_group_draft))
         .filter(_inaccessible_group_draft=False)
-        .distinct()
     )
+    if write:
+        # Archived drafts stay readable but closed to editing until restored.
+        content = content.annotate(_archived=Exists(archived_draft)).filter(_archived=False)
+    return content.distinct()
 
 
 def can_access_dispatch_content(user, content, *, write=False):
