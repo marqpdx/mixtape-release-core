@@ -18,4 +18,5 @@ def offering_for_asset(asset):
     ).first()
     if offering is None:
         return None
-    return {'price': offering.effective_price, 'currency': offering.currency, 'availability': offering.availability}
+    return {'slug': offering.slug, 'price': offering.effective_price, 'currency': offering.currency,
+            'availability': offering.availability, 'fulfilment_options': offering.fulfilment_options}

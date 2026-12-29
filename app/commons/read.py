@@ -4,7 +4,7 @@ _offering_reader = None
 
 
 def register_offering_reader(reader):
-    """Called at app startup. Reader returns price, currency and availability, or None."""
+    """Called at app startup. Reader returns public price/status and optional checkout identity, or None."""
     if reader is not None and not callable(reader):
         raise TypeError('The offering reader must be callable.')
     global _offering_reader
@@ -23,4 +23,12 @@ def offering_for_leaf(leaf):
             or not isinstance(result['availability'], str)
             or result['availability'] not in {'available', 'on_hold', 'sold', 'unlimited'}):
         return None
-    return {field: result[field] for field in fields}
+    public = {field: result[field] for field in fields}
+    # Optional additive checkout fields; never pass arbitrary commerce/provider data.
+    slug = result.get('slug')
+    options = result.get('fulfilment_options')
+    if isinstance(slug, str) and slug and len(slug) <= 255:
+        public['slug'] = slug
+    if isinstance(options, list) and all(isinstance(value, str) for value in options):
+        public['fulfilment_options'] = list(options)
+    return public

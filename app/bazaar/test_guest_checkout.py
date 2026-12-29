@@ -131,3 +131,46 @@ class GuestCheckoutTests(BazaarFixtures):
             path = f"/api/bazaar/checkout/{response.data['order_id']}?t=wrong"
             self.assertEqual(self.client.get(path).status_code, 404)
             self.assertEqual(self.client.get(path).status_code, 429)
+
+    @override_settings(STRIPE_SECRET_KEY='sk_test_fixture_only', STRIPE_PUBLISHABLE_KEY='pk_test_fixture_only')
+    def test_native_test_checkout_returns_hold_and_pickup(self):
+        with patch('bazaar.payments.stripe_service.StripeService._get_stripe', return_value=self.sdk):
+            response = self.checkout(payment_mode='test', fulfilment_method='pickup')
+        self.assertEqual(response.status_code, 201, response.content)
+        order = BazaarOrder.objects.get(pk=response.data['order_id'])
+        self.assertEqual(response.data['hold_expires_at'], order.hold_expires_at)
+        self.assertEqual(response.data['fulfilment_method'], 'pickup')
+        self.assertEqual(order.fulfilment_method, 'pickup')
+        self.assertEqual(order.shipping_address, {})
+
+    def test_test_request_refuses_missing_or_live_keys_before_order_or_provider(self):
+        before = BazaarOrder.objects.count()
+        for secret, public in [('', ''), ('sk_live_fixture', 'pk_test_fixture'),
+                               ('sk_test_fixture', 'pk_live_fixture')]:
+            with self.subTest(secret_mode=secret.split('_')[:2]):
+                with override_settings(STRIPE_SECRET_KEY=secret, STRIPE_PUBLISHABLE_KEY=public):
+                    with patch('bazaar.payments.stripe_service.StripeService._get_stripe') as sdk:
+                        response = self.checkout(payment_mode='test')
+                        sdk.assert_not_called()
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data['code'], 'test_payments_not_configured')
+                self.assertEqual(BazaarOrder.objects.count(), before)
+
+    @override_settings(COMMONS_DEMO_LOCAL=True, STRIPE_SECRET_KEY='sk_live_fixture',
+                       STRIPE_PUBLISHABLE_KEY='pk_live_fixture')
+    def test_laptop_demo_refuses_live_checkout_even_without_mode(self):
+        before = BazaarOrder.objects.count()
+        response = self.checkout()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'test_payments_not_configured')
+        self.assertEqual(BazaarOrder.objects.count(), before)
+
+    def test_unsupported_fulfilment_does_not_create_an_order(self):
+        before = BazaarOrder.objects.count()
+        self.assertEqual(self.checkout(fulfilment_method='shipping').status_code, 400)
+        self.offering.fulfilment_options = []
+        self.offering.save(update_fields=['fulfilment_options'])
+        response = self.checkout()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'fulfilment_unavailable')
+        self.assertEqual(BazaarOrder.objects.count(), before)

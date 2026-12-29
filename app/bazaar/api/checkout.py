@@ -37,10 +37,19 @@ class CheckoutInput(serializers.Serializer):
     buyer_name = serializers.CharField(max_length=255)
     buyer_email = serializers.EmailField()
     buyer_note = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+    fulfilment_method = serializers.ChoiceField(choices=['pickup'], default='pickup')
+    payment_mode = serializers.ChoiceField(choices=['test'], required=False)
 
 
 @transaction.atomic
 def guest_checkout(data):
+    # Demo callers must fail before any order or provider write with live/missing keys.
+    if data.get('payment_mode') == 'test' or getattr(settings, 'COMMONS_DEMO_LOCAL', False):
+        secret = getattr(settings, 'STRIPE_SECRET_KEY', '') or ''
+        public = getattr(settings, 'STRIPE_PUBLISHABLE_KEY', '') or ''
+        if not secret.startswith(('sk_test_', 'rk_test_')) or not public.startswith('pk_test_'):
+            raise BazaarValidationError('Test payments are not configured for this demo.',
+                                        code='test_payments_not_configured')
     digest = email_hash(data['buyer_email'])
     shops = list(Group.objects.filter(slug=data['shop_slug'], deleted_at__isnull=True)[:2])
     if len(shops) != 1:
@@ -51,14 +60,19 @@ def guest_checkout(data):
     ).first()
     if offering is None:
         raise Http404
+    method = data.get('fulfilment_method', 'pickup')
+    if method not in (offering.fulfilment_options or []):
+        raise BazaarValidationError('Pickup is not available for this piece.', code='fulfilment_unavailable')
     token, token_hash = new_read_token()
     order = OrderService.create_order(
         offering=offering, buyer=None, buyer_name=data['buyer_name'],
         buyer_email=data['buyer_email'].strip().lower(), buyer_email_hash=digest,
         guest_access_token_hash=token_hash, buyer_note=data.get('buyer_note', ''),
+        fulfilment_method=method,
     )
     payment = StripeService.create_payment_intent(order)
-    return {'order_id': str(order.pk), 'guest_access_token': token, **payment}
+    return {'order_id': str(order.pk), 'guest_access_token': token,
+            'hold_expires_at': order.hold_expires_at, 'fulfilment_method': order.fulfilment_method, **payment}
 
 
 class GuestCheckoutView(APIView):

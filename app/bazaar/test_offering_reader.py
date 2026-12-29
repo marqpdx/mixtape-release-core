@@ -44,7 +44,8 @@ class OfferingReaderTests(BazaarFixtures):
         self.assertEqual(response.status_code, 200, response.content)
         leaves = [placement['leaf'] for placement in response.data['placements']]
         product = next(leaf for leaf in leaves if leaf['card_type'] == 'product')
-        self.assertEqual(product['offering'], {'price': 2500, 'currency': 'USD', 'availability': 'available'})
+        self.assertEqual(product['offering'], {'slug': self.offering.slug, 'price': 2500, 'currency': 'USD',
+                                               'availability': 'available', 'fulfilment_options': ['pickup']})
         self.assertTrue(any(leaf['card_type'] == 'post' for leaf in leaves))
 
     def test_private_draft_archived_or_sponsor_mismatch_is_not_public_commerce(self):
@@ -58,3 +59,19 @@ class OfferingReaderTests(BazaarFixtures):
         self.offering.sponsor = self.owner
         self.offering.save()
         self.assertIsNone(offering_for_leaf(self.leaf))
+
+    def test_public_projection_strips_provider_and_buyer_fields(self):
+        from commons.read import register_offering_reader, offering_for_leaf
+        from bazaar.read import offering_for_asset
+        try:
+            register_offering_reader(lambda leaf: {
+                'price': 2500, 'currency': 'USD', 'availability': 'available',
+                'slug': 'public-piece', 'fulfilment_options': ['pickup'],
+                'stripe_account': 'acct_private', 'buyer_email': 'private@example.test',
+            })
+            public = offering_for_leaf(self.leaf)
+            self.assertEqual(set(public), {'price', 'currency', 'availability', 'slug', 'fulfilment_options'})
+            self.assertNotIn('stripe_account', public)
+            self.assertNotIn('buyer_email', public)
+        finally:
+            register_offering_reader(offering_for_asset)
